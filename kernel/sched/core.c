@@ -6940,6 +6940,7 @@ out:
  * (after CPU is marked offline).
  */
 int sched_unisolate_cpu_unlocked(int cpu)
+int sched_unisolate_cpu_unlocked(int cpu)
 {
 	int ret_code = 0;
 	u64 start_time = 0;
@@ -6963,13 +6964,8 @@ int sched_unisolate_cpu_unlocked(int cpu)
 	update_max_interval();
 	sched_update_group_capacities(cpu);
 
-	if (cpu_online(cpu)) {
-		stop_cpus(cpumask_of(cpu), do_unisolation_work_cpu_stop, 0);
-
-		/* Kick CPU to immediately do load balancing */
-		if (!atomic_fetch_or(NOHZ_KICK_MASK, nohz_flags(cpu)))
-			smp_send_reschedule(cpu);
-	}
+	if (cpu_online(cpu))
+	stop_cpus(cpumask_of(cpu), do_unisolation_work_cpu_stop, 0);
 
 out:
 	trace_sched_isolate(cpu, cpumask_bits(cpu_isolated_mask)[0],
@@ -6987,7 +6983,7 @@ int sched_unisolate_cpu(int cpu)
 	return ret_code;
 }
 
-#endif /* CONFIG_HOTPLUG_CPU */
+#endif /* CONFIG_HOTPL
 
 void set_rq_online(struct rq *rq)
 {

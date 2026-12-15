@@ -1650,6 +1650,25 @@ static void sde_plane_rot_install_properties(struct drm_plane *plane,
 		DRM_ERROR("create rotation property failed: %d\n", ret);
 		return;
 	}
+
+	/*
+	 * Legacy (4.9-era) rotator properties.  The old QCOM display HAL
+	 * (sde-drm libsdedrm/libsdmcore shipped with this vendor) looks up
+	 * "rot_dst_x/y/w/h" and "rot_caps_v1" on planes and adds them to
+	 * its atomic request.  Expose them as accepted properties so the
+	 * atomic commit no longer fails with -ENOENT; the values are kept
+	 * in the plane state but not used for anything else.
+	 */
+	msm_property_install_range(&psde->property_info, "rot_dst_x",
+			0, 0, U64_MAX, 0, PLANE_PROP_ROT_DST_X);
+	msm_property_install_range(&psde->property_info, "rot_dst_y",
+			0, 0, U64_MAX, 0, PLANE_PROP_ROT_DST_Y);
+	msm_property_install_range(&psde->property_info, "rot_dst_w",
+			0, 0, U64_MAX, 0, PLANE_PROP_ROT_DST_W);
+	msm_property_install_range(&psde->property_info, "rot_dst_h",
+			0, 0, U64_MAX, 0, PLANE_PROP_ROT_DST_H);
+	msm_property_install_blob(&psde->property_info, "rot_caps_v1",
+			DRM_MODE_PROP_IMMUTABLE, PLANE_PROP_ROT_CAPS_V1);
 }
 
 void sde_plane_clear_multirect(const struct drm_plane_state *drm_state)

@@ -106,6 +106,7 @@ enum msm_mdp_plane_property {
 	PLANE_PROP_VIG_IGC,
 	PLANE_PROP_DMA_IGC,
 	PLANE_PROP_DMA_GC,
+	PLANE_PROP_ROT_CAPS_V1,
 
 	/* # of blob properties */
 	PLANE_PROP_BLOBCOUNT,
@@ -127,6 +128,10 @@ enum msm_mdp_plane_property {
 	PLANE_PROP_SCALER_V1,
 	PLANE_PROP_SCALER_V2,
 	PLANE_PROP_INVERSE_PMA,
+	PLANE_PROP_ROT_DST_X,
+	PLANE_PROP_ROT_DST_Y,
+	PLANE_PROP_ROT_DST_W,
+	PLANE_PROP_ROT_DST_H,
 
 	/* enum/bitmask properties */
 	PLANE_PROP_BLEND_OP,

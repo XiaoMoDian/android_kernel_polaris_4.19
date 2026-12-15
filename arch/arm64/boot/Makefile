@@ -26,7 +26,10 @@ DTB_LIST := $(addsuffix .dtb,$(DTB_NAMES))
 else
 DTB_LIST := $(dtb-y)
 endif
+DTB_OBJS := $(addprefix $(obj)/dts/,$(addsuffix .dtb,$(DTB_NAMES)))
+ifeq ($(DTB_NAMES),)
 DTB_OBJS := $(shell find $(obj)/dts/ -name \*.dtb)
+endif
 
 # Add RTIC DTB to the DTB list if RTIC MPGen is enabled
 # Note, we keep this for compatibility with
@@ -68,9 +71,6 @@ $(obj)/Image.lzo: $(obj)/Image FORCE
 $(obj)/Image.gz-dtb: $(obj)/Image.gz $(DTB_OBJS) FORCE
 	$(call if_changed,cat)
 
-$(obj)/dtb: $(obj)/dts/xiaomi/polaris/polaris-mp-v2.1.dtb FORCE
-	$(call if_changed,cat)
-targets += dtb
 
 
 install:

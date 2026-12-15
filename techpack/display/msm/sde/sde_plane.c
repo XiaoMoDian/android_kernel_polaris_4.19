@@ -1624,13 +1624,43 @@ void sde_plane_secure_ctrl_xin_client(struct drm_plane *plane,
  * @catalog: Pointer to mdss configuration
  * return: none
  */
+static struct drm_property *sde_plane_get_rotation_property(
+		struct drm_device *dev, unsigned int supported_rotations)
+{
+	static const struct drm_prop_enum_list props[] = {
+		{ __builtin_ffs(DRM_MODE_ROTATE_0) - 1,   "rotate-0" },
+		{ __builtin_ffs(DRM_MODE_ROTATE_90) - 1,  "rotate-90" },
+		{ __builtin_ffs(DRM_MODE_ROTATE_180) - 1, "rotate-180" },
+		{ __builtin_ffs(DRM_MODE_ROTATE_270) - 1, "rotate-270" },
+		{ __builtin_ffs(DRM_MODE_REFLECT_X) - 1,  "reflect-x" },
+		{ __builtin_ffs(DRM_MODE_REFLECT_Y) - 1,  "reflect-y" },
+	};
+	struct drm_property *prop;
+
+	/*
+	 * The 4.9 display driver created the "rotation" property once per
+	 * device and attached the same object to every plane.  The vendor
+	 * display HAL (libsdedrm/libsdmcore) caches a single rotation
+	 * property id and reuses it for all planes, so per-plane rotation
+	 * properties (what drm_plane_create_rotation_property() creates on
+	 * this DRM core) make its atomic requests fail with -ENOENT.
+	 */
+	list_for_each_entry(prop, &dev->mode_config.property_list, head) {
+		if (!strcmp(prop->name, "rotation"))
+			return prop;
+	}
+
+	return drm_property_create_bitmask(dev, 0, "rotation",
+			props, ARRAY_SIZE(props), supported_rotations);
+}
+
 static void sde_plane_rot_install_properties(struct drm_plane *plane,
 	struct sde_mdss_cfg *catalog)
 {
 	struct sde_plane *psde = to_sde_plane(plane);
 	unsigned long supported_rotations = DRM_MODE_ROTATE_0 |
 			DRM_MODE_REFLECT_X | DRM_MODE_REFLECT_Y;
-	int ret = 0;
+	struct drm_property *prop;
 
 	if (!plane || !psde) {
 		SDE_ERROR("invalid plane\n");
@@ -1644,12 +1674,16 @@ static void sde_plane_rot_install_properties(struct drm_plane *plane,
 		supported_rotations |= DRM_MODE_ROTATE_0 | DRM_MODE_ROTATE_90 |
 			DRM_MODE_ROTATE_180 | DRM_MODE_ROTATE_270;
 
-	ret = drm_plane_create_rotation_property(plane,
-			DRM_MODE_ROTATE_0, supported_rotations);
-	if (ret) {
-		DRM_ERROR("create rotation property failed: %d\n", ret);
+	prop = sde_plane_get_rotation_property(plane->dev,
+			supported_rotations);
+	if (!prop) {
+		DRM_ERROR("create rotation property failed\n");
 		return;
 	}
+	drm_object_attach_property(&plane->base, prop, DRM_MODE_ROTATE_0);
+	if (plane->state)
+		plane->state->rotation = DRM_MODE_ROTATE_0;
+	plane->rotation_property = prop;
 
 	/*
 	 * Legacy (4.9-era) rotator properties.  The old QCOM display HAL

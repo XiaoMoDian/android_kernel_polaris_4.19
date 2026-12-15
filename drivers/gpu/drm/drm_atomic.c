@@ -910,12 +910,17 @@ static int drm_atomic_plane_set_property(struct drm_plane *plane,
 	} else if (property == plane->alpha_property) {
 		state->alpha = val;
 	} else if (property == plane->rotation_property) {
-		if (!is_power_of_2(val & DRM_MODE_ROTATE_MASK)) {
+		/*
+		 * The 4.9 display HAL passes 0 to mean "no rotation"; the
+		 * DRM_MODE_ROTATE_0 bit (1) is the modern encoding.  Accept 0
+		 * as well so the vendor composer's atomic requests work.
+		 */
+		if (val && !is_power_of_2(val & DRM_MODE_ROTATE_MASK)) {
 			DRM_DEBUG_ATOMIC("[PLANE:%d:%s] bad rotation bitmask: 0x%llx\n",
 					 plane->base.id, plane->name, val);
 			return -EINVAL;
 		}
-		state->rotation = val;
+		state->rotation = val ? val : DRM_MODE_ROTATE_0;
 	} else if (property == plane->zpos_property) {
 		state->zpos = val;
 	} else if (property == plane->color_encoding_property) {

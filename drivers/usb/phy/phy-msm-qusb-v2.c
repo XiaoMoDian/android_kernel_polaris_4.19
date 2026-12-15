@@ -11,6 +11,7 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/regulator/consumer.h>
@@ -19,6 +20,7 @@
 #include <linux/usb/phy.h>
 #include <linux/reset.h>
 #include <linux/debugfs.h>
+#include <linux/hrtimer.h>
 
 /* QUSB2PHY_PWR_CTRL1 register related bits */
 #define PWR_CTRL1_POWR_DOWN		BIT(0)
@@ -121,15 +123,31 @@ struct qusb_phy {
 	int			qusb_phy_reg_offset_cnt;
 
 	u32			tune_val;
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	u32			tune_pll_bias;
+	u32			bias_ctrl_val;
+	u32			override_tune1_val;
+	int			tune_efuse_correction;
+#endif
 	int			efuse_bit_pos;
 	int			efuse_num_of_bits;
 
 	bool			cable_connected;
 	bool			suspended;
 	bool			dpdm_enable;
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	bool			efuse_pll_bias;
+	bool			efuse_pll_bias_host;
+	bool			need_override_tune1;
+	bool			need_override_host_tune1;
+#endif
 
 	struct regulator_desc	dpdm_rdesc;
 	struct regulator_dev	*dpdm_rdev;
+
+	struct pinctrl		*pinctrl;
+	struct pinctrl_state	*atest_usb_suspend;
+	struct pinctrl_state	*atest_usb_active;
 
 	/* emulation targets specific */
 	void __iomem		*emu_phy_base;
@@ -140,13 +158,30 @@ struct qusb_phy {
 	int			phy_pll_reset_seq_len;
 	int			*emu_dcm_reset_seq;
 	int			emu_dcm_reset_seq_len;
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	int			*efuse_pll_bias_seq;
+	int			efuse_pll_bias_seq_len;
+	int			*override_tune1_seq;
+	int			override_tune1_seq_len;
+
+	int			*efuse_pll_bias_seq_host;
+	int			efuse_pll_bias_seq_host_len;
+	int			*override_tune1_seq_host;
+	int			override_tune1_seq_host_len;
+#endif
 
 	/* override TUNEX registers value */
 	struct dentry		*root;
 	u8			tune[5];
 	u8                      bias_ctrl2;
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	u8                      imp_ctrl;
+	u8                      pll_bias;
+#endif
 
 	bool			override_bias_ctrl2;
+
+	struct hrtimer		timer;
 };
 
 static void qusb_phy_enable_clocks(struct qusb_phy *qphy, bool on)
@@ -421,6 +456,9 @@ static void qusb_phy_get_tune1_param(struct qusb_phy *qphy)
 {
 	u8 reg;
 	u32 bit_mask = 1;
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	int i;
+#endif
 
 	pr_debug("%s(): num_of_bits:%d bit_pos:%d\n", __func__,
 				qphy->efuse_num_of_bits,
@@ -439,6 +477,52 @@ static void qusb_phy_get_tune1_param(struct qusb_phy *qphy)
 
 	qphy->tune_val = TUNE_VAL_MASK(qphy->tune_val,
 				qphy->efuse_bit_pos, bit_mask);
+
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	if (qphy->tune_efuse_correction) {
+		int corrected_val = qphy->tune_val + qphy->tune_efuse_correction;
+		if (corrected_val < 0)
+			qphy->tune_val = 0;
+		else
+			qphy->tune_val = min_t(unsigned, corrected_val, 0x7);
+		pr_info("%s(): adjust tune1 value to:%d, correction value = %d\n",
+							__func__, qphy->tune_val, qphy->tune_efuse_correction);
+	}
+
+	qphy->tune_pll_bias = 0;
+	if (qphy->phy.flags & PHY_HOST_MODE) {
+		if (qphy->efuse_pll_bias_host) {
+			for (i = 0; i < qphy->efuse_pll_bias_seq_host_len; i += 2) {
+				if (qphy->efuse_pll_bias_seq_host[i] == qphy->tune_val)
+					qphy->tune_pll_bias = qphy->efuse_pll_bias_seq_host[i+1];
+			}
+		}
+
+		if (qphy->need_override_host_tune1) {
+			for (i = 0; i < qphy->override_tune1_seq_host_len; i += 2) {
+				if (qphy->override_tune1_seq_host[i] == qphy->tune_val)
+					qphy->override_tune1_val = qphy->override_tune1_seq_host[i+1];
+			}
+		}
+
+	} else {
+		if (qphy->efuse_pll_bias) {
+			for (i = 0; i < qphy->efuse_pll_bias_seq_len; i += 2) {
+				if (qphy->efuse_pll_bias_seq[i] == qphy->tune_val)
+					qphy->tune_pll_bias = qphy->efuse_pll_bias_seq[i+1];
+			}
+
+		}
+
+		if (qphy->need_override_tune1) {
+			for (i = 0; i < qphy->override_tune1_seq_len; i += 2) {
+				if (qphy->override_tune1_seq[i] == qphy->tune_val)
+					qphy->override_tune1_val = qphy->override_tune1_seq[i+1];
+			}
+		}
+	}
+#endif
+
 	reg = readb_relaxed(qphy->base + qphy->phy_reg[PORT_TUNE1]);
 	reg = reg & 0x0f;
 	reg |= (qphy->tune_val << 4);
@@ -622,10 +706,23 @@ static int qusb_phy_init(struct usb_phy *phy)
 	if (qphy->efuse_reg) {
 		qusb_phy_get_tune1_param(qphy);
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+		pr_info("%s(): Programming TUNE1 parameter as:%x\n", __func__,
+#else
 		pr_debug("%s(): Programming TUNE1 parameter as:%x\n", __func__,
+#endif
 				qphy->tune_val);
 		writel_relaxed(qphy->tune_val,
 				qphy->base + qphy->phy_reg[PORT_TUNE1]);
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+		pr_info("%s(): Override TUNE1 parameter as:%x\n", __func__,
+				qphy->override_tune1_val);
+		pr_info("%s(): Programming pll_bias parameter as:%x\n", __func__,
+				qphy->tune_pll_bias);
+		if (qphy->override_tune1_val)
+			writel_relaxed(qphy->override_tune1_val,
+						qphy->base + qphy->phy_reg[PORT_TUNE1]);
+#endif
 	}
 
 	/* if debugfs based tunex params are set, use that value. */
@@ -636,10 +733,20 @@ static int qusb_phy_init(struct usb_phy *phy)
 							(4 * p_index));
 	}
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	if (qphy->imp_ctrl)
+		writel_relaxed(qphy->imp_ctrl, qphy->base + 0x220);
+
+	if (qphy->tune_pll_bias)
+		writel_relaxed(qphy->tune_pll_bias, qphy->base + 0x198);
+	if (qphy->pll_bias)
+		writel_relaxed(qphy->pll_bias, qphy->base + 0x198);
+#else
 	if (qphy->refgen_north_bg_reg && qphy->override_bias_ctrl2)
 		if (readl_relaxed(qphy->refgen_north_bg_reg) & BANDGAP_BYPASS)
 			writel_relaxed(BIAS_CTRL_2_OVERRIDE_VAL,
 				qphy->base + qphy->phy_reg[BIAS_CTRL_2]);
+#endif
 
 	if (qphy->bias_ctrl2)
 		writel_relaxed(qphy->bias_ctrl2,
@@ -665,7 +772,46 @@ static int qusb_phy_init(struct usb_phy *phy)
 		dev_err(phy->dev, "QUSB PHY PLL LOCK fails:%x\n", reg);
 		WARN_ON(1);
 	}
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	qphy->tune_val = 0;
+#endif
 	return 0;
+}
+
+static enum hrtimer_restart qusb_dis_ext_pulldown_timer(struct hrtimer *timer)
+{
+	struct qusb_phy *qphy = container_of(timer, struct qusb_phy, timer);
+	int ret = 0;
+
+	if (qphy->pinctrl && qphy->atest_usb_suspend) {
+		ret = pinctrl_select_state(qphy->pinctrl,
+				qphy->atest_usb_suspend);
+		if (ret < 0)
+			dev_err(qphy->phy.dev,
+				"pinctrl state suspend select failed\n");
+	}
+
+	return HRTIMER_NORESTART;
+}
+
+static void qusb_phy_enable_ext_pulldown(struct usb_phy *phy)
+{
+	struct qusb_phy *qphy = container_of(phy, struct qusb_phy, phy);
+	int ret = 0;
+
+	dev_dbg(phy->dev, "%s\n", __func__);
+
+	if (qphy->pinctrl && qphy->atest_usb_active) {
+		ret = pinctrl_select_state(qphy->pinctrl,
+				qphy->atest_usb_active);
+		if (ret < 0) {
+			dev_err(phy->dev,
+					"pinctrl state active select failed\n");
+			return;
+		}
+
+		hrtimer_start(&qphy->timer, ms_to_ktime(10), HRTIMER_MODE_REL);
+	}
 }
 
 static void qusb_phy_shutdown(struct usb_phy *phy)
@@ -1003,6 +1149,27 @@ static int qusb_phy_create_debugfs(struct qusb_phy *qphy)
 		}
 	}
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	file = debugfs_create_x8("imp_ctrl", 0644, qphy->root,
+						&qphy->imp_ctrl);
+		if (IS_ERR_OR_NULL(file)) {
+			dev_err(qphy->phy.dev,
+				"can't create debugfs entry for %s\n", name);
+			debugfs_remove_recursive(qphy->root);
+			ret = ENOMEM;
+			goto create_err;
+		}
+	file = debugfs_create_x8("pll_bias", 0644, qphy->root,
+						&qphy->pll_bias);
+		if (IS_ERR_OR_NULL(file)) {
+			dev_err(qphy->phy.dev,
+				"can't create debugfs entry for %s\n", name);
+			debugfs_remove_recursive(qphy->root);
+			ret = ENOMEM;
+			goto create_err;
+		}
+#endif
+
 	file = debugfs_create_x8("bias_ctrl2", 0644, qphy->root,
 						&qphy->bias_ctrl2);
 	if (IS_ERR_OR_NULL(file)) {
@@ -1091,11 +1258,113 @@ static int qusb_phy_probe(struct platform_device *pdev)
 						&qphy->efuse_num_of_bits);
 			}
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+			of_property_read_u32(dev->of_node,
+						"qcom,tune-efuse-correction",
+						&qphy->tune_efuse_correction);
+#endif
+
 			if (ret) {
 				dev_err(dev,
 				"DT Value for efuse is invalid.\n");
 				return -EINVAL;
 			}
+
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+			qphy->efuse_pll_bias = of_property_read_bool(dev->of_node, "mi,efuse-pll-bias");
+			qphy->need_override_tune1 = of_property_read_bool(dev->of_node,
+						"mi,need-override_tune1");
+			size = 0;
+			of_get_property(dev->of_node, "mi,efuse-pll-bias-seq", &size);
+			if (size) {
+				qphy->efuse_pll_bias_seq = devm_kzalloc(dev,
+						size, GFP_KERNEL);
+				if (qphy->efuse_pll_bias_seq) {
+					qphy->efuse_pll_bias_seq_len =
+						(size / sizeof(*qphy->efuse_pll_bias_seq));
+					if (qphy->efuse_pll_bias_seq_len % 2) {
+						dev_err(dev, "invalid efuse_pll_bias_seq len\n");
+						return -EINVAL;
+					}
+
+					of_property_read_u32_array(dev->of_node,
+							"mi,efuse-pll-bias-seq",
+							qphy->efuse_pll_bias_seq,
+							qphy->efuse_pll_bias_seq_len);
+				} else {
+					dev_dbg(dev,
+							"error allocating memory for efuse_pll_bias_seq\n");
+				}
+			}
+			size = 0;
+			of_get_property(dev->of_node, "mi,override_tune1", &size);
+			if (size) {
+				qphy->override_tune1_seq = devm_kzalloc(dev,
+						size, GFP_KERNEL);
+				if (qphy->override_tune1_seq) {
+					qphy->override_tune1_seq_len =
+						(size / sizeof(*qphy->override_tune1_seq));
+					if (qphy->override_tune1_seq_len % 2) {
+						dev_err(dev, "invalid override_tune1_seq len\n");
+						return -EINVAL;
+					}
+
+					of_property_read_u32_array(dev->of_node,
+							"mi,override_tune1",
+							qphy->override_tune1_seq,
+							qphy->override_tune1_seq_len);
+				} else {
+					dev_dbg(dev,
+							"error allocating memory for override_tune1_seq\n");
+				}
+			}
+
+			qphy->efuse_pll_bias_host = of_property_read_bool(dev->of_node, "mi,efuse-pll-bias-host");
+			qphy->need_override_host_tune1 = of_property_read_bool(dev->of_node,
+						"mi,need-override_host_tune1");
+			size = 0;
+			of_get_property(dev->of_node, "mi,efuse-pll-bias-seq-host", &size);
+			if (size) {
+				qphy->efuse_pll_bias_seq_host = devm_kzalloc(dev,
+						size, GFP_KERNEL);
+				if (qphy->efuse_pll_bias_seq_host) {
+					qphy->efuse_pll_bias_seq_host_len =
+						(size / sizeof(*qphy->efuse_pll_bias_seq_host));
+					if (qphy->efuse_pll_bias_seq_host_len % 2) {
+						dev_err(dev, "invalid efuse_pll_bias_seq len\n");
+						return -EINVAL;
+					}
+					of_property_read_u32_array(dev->of_node,
+							"mi,efuse-pll-bias-seq-host",
+							qphy->efuse_pll_bias_seq_host,
+							qphy->efuse_pll_bias_seq_host_len);
+				} else {
+					dev_dbg(dev,
+							"error allocating memory for efuse_pll_bias_seq\n");
+				}
+			}
+			size = 0;
+			of_get_property(dev->of_node, "mi,override_tune1_host", &size);
+			if (size) {
+				qphy->override_tune1_seq_host = devm_kzalloc(dev,
+						size, GFP_KERNEL);
+				if (qphy->override_tune1_seq_host) {
+					qphy->override_tune1_seq_host_len =
+						(size / sizeof(*qphy->override_tune1_seq_host));
+					if (qphy->override_tune1_seq_host_len % 2) {
+						dev_err(dev, "invalid override_tune1_seq len\n");
+						return -EINVAL;
+					}
+					of_property_read_u32_array(dev->of_node,
+							"mi,override_tune1_host",
+							qphy->override_tune1_seq_host,
+							qphy->override_tune1_seq_host_len);
+				} else {
+					dev_dbg(dev,
+							"error allocating memory for override_tune1_seq\n");
+				}
+			}
+#endif
 		}
 	}
 
@@ -1305,6 +1574,41 @@ static int qusb_phy_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	qphy->pinctrl = devm_pinctrl_get(dev);
+	if (IS_ERR(qphy->pinctrl)) {
+		ret = PTR_ERR(qphy->pinctrl);
+		if (ret == -EPROBE_DEFER)
+			return ret;
+		dev_err(dev, "pinctrl not available\n");
+		goto skip_pinctrl_config;
+	}
+	qphy->atest_usb_suspend = pinctrl_lookup_state(qphy->pinctrl,
+							"atest_usb13_suspend");
+
+	if (IS_ERR(qphy->atest_usb_suspend) &&
+			PTR_ERR(qphy->atest_usb_suspend) == -ENODEV) {
+		qphy->atest_usb_suspend = pinctrl_lookup_state(qphy->pinctrl,
+								"suspend");
+		if (IS_ERR(qphy->atest_usb_suspend)) {
+			dev_err(dev, "pinctrl lookup suspend failed\n");
+			goto skip_pinctrl_config;
+		}
+	}
+
+	qphy->atest_usb_active = pinctrl_lookup_state(qphy->pinctrl,
+							"atest_usb13_active");
+	if (IS_ERR(qphy->atest_usb_active) &&
+			PTR_ERR(qphy->atest_usb_active) == -ENODEV) {
+		qphy->atest_usb_active = pinctrl_lookup_state(qphy->pinctrl,
+							"active");
+		if (IS_ERR(qphy->atest_usb_active))
+			dev_err(dev, "pinctrl lookup active failed\n");
+	}
+
+	hrtimer_init(&qphy->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	qphy->timer.function = qusb_dis_ext_pulldown_timer;
+
+skip_pinctrl_config:
 	mutex_init(&qphy->lock);
 	platform_set_drvdata(pdev, qphy);
 
@@ -1316,6 +1620,7 @@ static int qusb_phy_probe(struct platform_device *pdev)
 	qphy->phy.notify_connect        = qusb_phy_notify_connect;
 	qphy->phy.notify_disconnect     = qusb_phy_notify_disconnect;
 	qphy->phy.drive_dp_pulse	= msm_qusb_phy_drive_dp_pulse;
+	qphy->phy.start_port_reset	= qusb_phy_enable_ext_pulldown;
 
 	ret = usb_add_phy_dev(&qphy->phy);
 	if (ret)

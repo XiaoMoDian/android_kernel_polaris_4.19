@@ -77,7 +77,6 @@ struct pl_data {
 	struct power_supply	*dc_psy;
 	struct power_supply	*cp_master_psy;
 	struct power_supply	*cp_slave_psy;
-	struct power_supply	*wireless_psy;
 	int			charge_type;
 	int			total_settled_ua;
 	int			pl_settled_ua;
@@ -115,7 +114,9 @@ enum print_reason {
 
 enum {
 	AICL_RERUN_WA_BIT	= BIT(0),
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 	FORCE_INOV_DISABLE_BIT	= BIT(1),
+#endif
 };
 
 static int debug_mask;
@@ -1207,17 +1208,6 @@ static bool is_batt_available(struct pl_data *chip)
 	return true;
 }
 
-static bool is_wireless_available(struct pl_data *chip)
-{
-	if (!chip->wireless_psy)
-		chip->wireless_psy = power_supply_get_by_name("wireless");
-
-	if (!chip->wireless_psy)
-		return false;
-
-	return true;
-}
-
 #define PARALLEL_FLOAT_VOLTAGE_DELTA_UV 50000
 static int pl_fv_vote_callback(struct votable *votable, void *data,
 			int fv_uv, const char *client)
@@ -1270,18 +1260,6 @@ static int pl_fv_vote_callback(struct votable *votable, void *data,
 				if (rc < 0)
 					pr_err("Couldn't set force recharge rc=%d\n",
 							rc);
-			} else if (is_wireless_available(chip)) {
-				rc = power_supply_get_property(chip->wireless_psy,
-				POWER_SUPPLY_PROP_WIRELESS_POWER_GOOD_EN,
-				&pval);
-				if (pval.intval) {
-					rc = power_supply_set_property(chip->batt_psy,
-						POWER_SUPPLY_PROP_FORCE_RECHARGE,
-						&pval);
-					if (rc < 0)
-						pr_err("Couldn't set force recharge rc=%d\n",
-								rc);
-				}
 			}
 		}
 	}
@@ -1424,6 +1402,7 @@ static int pl_disable_vote_callback(struct votable *votable,
 	chip->fcc_stepper_enable = pval.intval;
 	pr_debug("FCC Stepper %s\n", pval.intval ? "enabled" : "disabled");
 
+#if !defined(CONFIG_QPNP_SMB2)
 	rc = power_supply_get_property(chip->main_psy,
 			POWER_SUPPLY_PROP_MAIN_FCC_MAX, &pval);
 	if (rc < 0) {
@@ -1433,6 +1412,7 @@ static int pl_disable_vote_callback(struct votable *votable,
 	} else if (pval.intval > 0) {
 		chip->main_fcc_max = pval.intval;
 	}
+#endif
 
 	if (chip->fcc_stepper_enable) {
 		cancel_delayed_work_sync(&chip->fcc_stepper_work);
@@ -1601,12 +1581,14 @@ static int pl_disable_vote_callback(struct votable *votable,
 		rerun_election(chip->fv_votable);
 	}
 
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 	/* notify parallel state change */
 	if (chip->pl_psy && (chip->pl_disable != pl_disable)
 				&& !chip->fcc_stepper_enable) {
 		power_supply_changed(chip->pl_psy);
 		chip->pl_disable = (bool)pl_disable;
 	}
+#endif
 
 	pl_dbg(chip, PR_PARALLEL, "parallel charging %s\n",
 		   pl_disable ? "disabled" : "enabled");
@@ -1667,8 +1649,12 @@ static bool is_parallel_available(struct pl_data *chip)
 	chip->pl_mode = pval.intval;
 
 	/* Disable autonomous votage increments for USBIN-USBIN */
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	if (IS_USBIN(chip->pl_mode)) {
+#else
 	if (IS_USBIN(chip->pl_mode)
 			&& (chip->wa_flags & FORCE_INOV_DISABLE_BIT)) {
+#endif
 		if (!chip->hvdcp_hw_inov_dis_votable)
 			chip->hvdcp_hw_inov_dis_votable =
 					find_votable("HVDCP_HW_INOV_DIS");
@@ -1970,7 +1956,11 @@ static void pl_config_init(struct pl_data *chip, int smb_version)
 	switch (smb_version) {
 	case PMI8998_SUBTYPE:
 	case PM660_SUBTYPE:
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+		chip->wa_flags = AICL_RERUN_WA_BIT;
+#else
 		chip->wa_flags = AICL_RERUN_WA_BIT | FORCE_INOV_DISABLE_BIT;
+#endif
 		break;
 	default:
 		break;
@@ -2113,7 +2103,9 @@ int qcom_batt_init(struct charger_param *chg_param)
 		goto unreg_notifier;
 	}
 
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 	chip->pl_disable = true;
+#endif
 	chip->cp_disabled = true;
 	chip->qcom_batt_class.name = "qcom-battery",
 	chip->qcom_batt_class.owner = THIS_MODULE,

@@ -9,6 +9,9 @@
 #include "configfs.h"
 #include "u_f.h"
 #include "u_os_desc.h"
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+#include <linux/power_supply.h>
+#endif
 
 #ifdef CONFIG_USB_CONFIGFS_UEVENT
 #include <linux/platform_device.h>
@@ -18,7 +21,6 @@
 #ifdef CONFIG_USB_F_NCM
 #include "function/u_ncm.h"
 #endif
-#include <linux/power_supply.h>
 
 #ifdef CONFIG_USB_CONFIGFS_F_ACC
 extern int acc_ctrlrequest_composite(struct usb_composite_dev *cdev,
@@ -155,9 +157,12 @@ static int usb_string_copy(const char *s, char **s_copy)
 	int ret;
 	char *str;
 	char *copy = *s_copy;
+
 	ret = strlen(s);
 	if (ret > USB_MAX_STRING_LEN)
 		return -EOVERFLOW;
+	if (ret < 1)
+		return -EINVAL;
 
 	if (copy) {
 		str = copy;
@@ -864,6 +869,8 @@ static ssize_t os_desc_qw_sign_store(struct config_item *item, const char *page,
 	struct gadget_info *gi = os_desc_item_to_gadget_info(item);
 	int res, l;
 
+	if (!len)
+		return len;
 	l = min((int)len, OS_STRING_QW_SIGN_LEN >> 1);
 	if (page[l - 1] == '\n')
 		--l;
@@ -1365,6 +1372,8 @@ static int configfs_composite_bind(struct usb_gadget *gadget,
 		cdev->use_os_string = true;
 		cdev->b_vendor_code = gi->b_vendor_code;
 		memcpy(cdev->qw_sign, gi->qw_sign, OS_STRING_QW_SIGN_LEN);
+	} else {
+		cdev->use_os_string = false;
 	}
 
 	if (gadget_is_otg(gadget) && !otg_desc[0]) {
@@ -1434,11 +1443,11 @@ err_comp_cleanup:
 	return ret;
 }
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
 static int smblib_canncel_recheck(void)
 {
 	union power_supply_propval pval = {0};
 	struct power_supply     *usb_psy = NULL;
-	int rc = 0;
 
 	if (!usb_psy) {
 		usb_psy = power_supply_get_by_name("usb");
@@ -1449,11 +1458,12 @@ static int smblib_canncel_recheck(void)
 	}
 
 	pval.intval = 0;
-	rc = power_supply_set_property(usb_psy,
-				POWER_SUPPLY_PROP_TYPE_RECHECK, &pval);
+	power_supply_set_property(usb_psy, POWER_SUPPLY_PROP_TYPE_RECHECK,
+			&pval);
 
-	return rc;
+	return pval.intval;
 }
+#endif
 
 #ifdef CONFIG_USB_CONFIGFS_UEVENT
 static void android_work(struct work_struct *data)
@@ -1492,8 +1502,10 @@ static void android_work(struct work_struct *data)
 		kobject_uevent_env(&gi->dev->kobj,
 					KOBJ_CHANGE, configured);
 		pr_info("%s: sent uevent %s\n", __func__, configured[0]);
-		uevent_sent = true;
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
 		smblib_canncel_recheck();
+#endif
+		uevent_sent = true;
 	}
 
 	if (status[2]) {

@@ -151,6 +151,8 @@ enum socinfo_parttype {
 	of_flat_dt_is_compatible(of_get_flat_dt_root(), "qcom,sdmmagpie")
 #define early_machine_is_sdm660()	\
 	of_flat_dt_is_compatible(of_get_flat_dt_root(), "qcom,sdm660")
+#define early_machine_is_sdm845()	\
+	of_flat_dt_is_compatible(of_get_flat_dt_root(), "qcom,sdm845")
 #define early_machine_is_bengal_iot()	\
 	of_flat_dt_is_compatible(of_get_flat_dt_root(), "qcom,bengal-iot")
 #define early_machine_is_bengalp_iot()	\
@@ -210,6 +212,7 @@ enum socinfo_parttype {
 #define early_machine_is_sdxprairie()	0
 #define early_machine_is_sdmmagpie()	0
 #define early_machine_is_sdm660()	0
+#define early_machine_is_sdm845()	0
 #define early_machine_is_bengal_iot()	0
 #define early_machine_is_bengalp_iot()	0
 #define early_machine_is_msm8937()	0
@@ -228,7 +231,6 @@ enum socinfo_parttype {
 
 #define SMEM_IMAGE_VERSION_TABLE	469
 #define SMEM_HW_SW_BUILD_ID		137
-#define SMEM_ID_VENDOR1                 135
 enum msm_cpu {
 	MSM_CPU_UNKNOWN = 0,
 	MSM_CPU_8960,
@@ -242,6 +244,7 @@ enum msm_cpu {
 	MSM_CPU_8084,
 	MSM_CPU_8996,
 	MSM_CPU_SDM660,
+	MSM_CPU_SDM845,
 	MSM_CPU_SM8150,
 	MSM_CPU_SA8150,
 	MSM_CPU_KONA,
@@ -321,47 +324,6 @@ enum subset_cluster_type {
 	NUM_CLUSTERS_MAX,
 };
 
-#define HARDWARE_PLATFORM_UNKNOWN 0
-#define HARDWARE_PLATFORM_CMI  1
-#define HARDWARE_PLATFORM_UMI  2
-#define HARDWARE_PLATFORM_LMI  3
-#define HARDWARE_PLATFORM_CAS  7
-#define HARDWARE_PLATFORM_APOLLO  8
-#define HARDWARE_PLATFORM_ALIOTH  9
-#define HARDWARE_PLATFORM_THYME  10
-#define HARDWARE_PLATFORM_ENUMA  11
-#define HARDWARE_PLATFORM_ELISH  12
-#define HARDWARE_PLATFORM_PSYCHE  13
-#define HARDWARE_PLATFORM_MUNCH  15
-#define HARDWARE_PLATFORM_DAGU  16
-
-#define HW_MAJOR_VERSION_B  9
-#define HW_MINOR_VERSION_B  1
-
-
-#define HW_MAJOR_VERSION_SHIFT 16
-#define HW_MAJOR_VERSION_MASK  0xFFFF0000
-#define HW_MINOR_VERSION_SHIFT 0
-#define HW_MINOR_VERSION_MASK  0x0000FFFF
-#define HW_COUNTRY_VERSION_MASK 0xFFF00000
-#define HW_COUNTRY_VERSION_SHIFT 20
-#define HW_BUILD_VERSION_MASK 0x000F0000
-#define HW_BUILD_VERSION_SHIFT 16
-
-typedef enum {
-  CountryCN = 0,
-  CountryGlobal = 1,
-  CountryIndia = 2,
-  INVALID,
-} CountryType;
-
-uint32_t get_hw_version_platform(void);
-uint32_t get_hw_country_version(void);
-uint32_t get_hw_version_major(void);
-uint32_t get_hw_version_minor(void);
-uint32_t get_hw_version_build(void);
-const char *product_name_get(void);
-
 enum msm_cpu socinfo_get_msm_cpu(void);
 uint32_t socinfo_get_id(void);
 uint32_t socinfo_get_version(void);
@@ -380,5 +342,24 @@ int __init socinfo_init(void) __must_check;
 int socinfo_get_feature_code(void);
 int socinfo_get_pcode(void);
 char *socinfo_get_partinfo_details(unsigned int part_id);
+
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+#define HARDWARE_PLATFORM_UNKNOWN 0
+#define HARDWARE_PLATFORM_POLARIS 2
+#define HARDWARE_PLATFORM_DIPPERN 3
+#define HARDWARE_PLATFORM_BERYLLIUM 4
+#define HARDWARE_PLATFORM_URSA 5
+#define HARDWARE_PLATFORM_PERSEUS 6
+#define HARDWARE_PLATFORM_EQUULEUS 7
+
+#define HW_MAJOR_VERSION_SHIFT 16
+#define HW_MAJOR_VERSION_MASK  0xFFFF0000
+#define HW_MINOR_VERSION_SHIFT 0
+#define HW_MINOR_VERSION_MASK  0x0000FFFF
+
+uint32_t get_hw_version_platform(void);
+uint32_t get_hw_version_major(void);
+uint32_t get_hw_version_minor(void);
+#endif
 
 #endif

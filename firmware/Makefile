@@ -20,17 +20,15 @@ fw-external-y := $(subst $(quote),,$(CONFIG_EXTRA_FIRMWARE))
 # For the former two cases we want $(fw-shipped-y) and $(fw-shipped-m) to be
 # accurate. In the latter case it doesn't matter -- it'll use $(fw-shipped-all).
 # But be aware that the config file might not be included at all.
-fw-shipped-$(CONFIG_TOUCHSCREEN_ST_FTS_V521) += st_fts_j1.ftb st_fts_j2.ftb st_fts_j2_1.ftb st_fts_j2_2.ftb st_fts_j2_3.ftb st_fts_j1s.ftb st_fts_j2s.ftb st_fts_j2s_default.ftb
-fw-shipped-$(CONFIG_INPUT_PRESS_NDT) += ndt_fw.bin
-fw-shipped-$(CONFIG_TOUCHSCREEN_GOODIX_GTX8) += goodix_gt9886_cfg_J2.bin goodix_gt9886_fw_J2.bin
-fw-shipped-$(CONFIG_TOUCHSCREEN_ST_FTS_V521_SPI) += st_fts_l3a.ftb
-fw-shipped-$(CONFIG_TOUCHSCREEN_ST_FTS_V521_SPI) += st_fts_l10a.ftb
-fw-shipped-$(CONFIG_TOUCHSCREEN_NT36xxx_HOSTDL_SPI) += novatek_nt36675_j3s_fw01.bin novatek_nt36675_j3s_mp01.bin novatek_ts_fw.bin novatek_ts_mp.bin
-fw-shipped-$(CONFIG_TOUCHSCREEN_NT36523_HOSTDL_SPI) += novatek_ts_fw_k81.bin novatek_ts_mp_k81.bin novatek_nt36523_k81_fw01.bin novatek_nt36523_k81_mp01.bin novatek_nt36523_k81a_fw02.bin novatek_nt36523_k81a_mp02.bin novatek_nt36523_k81a_fw01.bin novatek_nt36523_k81a_mp01.bin
-fw-shipped-$(CONFIG_TOUCHSCREEN_FOCALTECH) += focaltech_ts_fw.bin
-fw-shipped-$(CONFIG_TOUCHSCREEN_HIMAX_CHIPSET) += Himax_firmware.bin
 
-fw-shipped-all := $(fw-shipped-y) $(fw-shipped-m) $(fw-shipped-)
+fw-shipped-$(CONFIG_TOUCHSCREEN_ATMEL_MXT_MI) += mXT640U0x1410E8.fw mxt_640u_gov_config.fw
+fw-shipped-$(CONFIG_TOUCHSCREEN_ST_FTS_V521) += st_fts_e1.ftb st_fts_e8.ftb st_fts.ftb st_fts_e5.ftb
+fw-shipped-$(CONFIG_INPUT_PRESS_NDT_F60) += ndt_fw.bin
+fw-shipped-$(CONFIG_INPUT_PRESS_NDT_M65) += ndt_fw_m65.bin
+fw-shipped-$(CONFIG_TOUCHSCREEN_NT36XXX_MI) += novatek_nt36672_e10.fw novatek_nt36672_e10_hw01.fw \
+						novatek_nt36672_e10_hw02.fw
+fw-shipped-$(CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_FORCE) += synaptics_jdi_3330_d5x.fw
+fw-shipped-$(CONFIG_TOUCHSCREEN_FT5X46) += ft8716_ebbg_incell_ebbg_d5x.fw
 
 quiet_cmd_ihex  = IHEX    $@
       cmd_ihex  = $(OBJCOPY) -Iihex -Obinary $< $@
@@ -91,7 +89,7 @@ $(obj)/%: $(obj)/%.ihex
 # Don't depend on ihex2fw if we're installing and it already exists.
 # Putting it after | in the dependencies doesn't seem sufficient when
 # we're installing after a cross-compile, because ihex2fw has dependencies
-# on stuff like /usr/lib/gcc/ppc64-redhat-linux/4.3.0/include/stddef.h and 
+# on stuff like /usr/lib/gcc/ppc64-redhat-linux/4.3.0/include/stddef.h and
 # thus wants to be rebuilt. Which it can't be, if the prebuilt kernel tree
 # is exported read-only for someone to run 'make install'.
 ifeq ($(INSTALL):$(wildcard $(obj)/ihex2fw),install:$(obj)/ihex2fw)

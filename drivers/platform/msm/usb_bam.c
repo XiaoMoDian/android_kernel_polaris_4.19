@@ -1155,7 +1155,7 @@ static int usb_bam_disconnect_ipa_prod(
 				__func__, pipe_connect->bam_type);
 		else
 			ctx->pipes_enabled_per_bam -= 1;
-			spin_unlock(&ctx->usb_bam_lock);
+		spin_unlock(&ctx->usb_bam_lock);
 	}
 
 	return 0;
@@ -1276,7 +1276,7 @@ retry:
 				 __func__, pipe_connect->bam_type);
 		else
 			ctx->pipes_enabled_per_bam -= 1;
-			spin_unlock(&ctx->usb_bam_lock);
+		spin_unlock(&ctx->usb_bam_lock);
 	}
 
 	pipe_connect->ipa_clnt_hdl = -1;
@@ -2926,6 +2926,9 @@ static struct msm_usb_bam_data *usb_bam_dt_to_data(
 			__func__);
 	else
 		usb_bam_data->usb_bam_fifo_baseaddr = addr;
+
+	usb_bam_data->ignore_core_reset_ack = of_property_read_bool(node,
+		"qcom,ignore-core-reset-ack");
 
 	usb_bam_data->disable_clk_gating = of_property_read_bool(node,
 		"qcom,disable-clk-gating");

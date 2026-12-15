@@ -429,6 +429,10 @@ static int set_sync_ep_implicit_fb_quirk(struct snd_usb_substream *subs,
 	case USB_ID(0x0582, 0x01d8): /* BOSS Katana */
 		/* BOSS Katana amplifiers do not need quirks */
 		return 0;
+	case USB_ID(0x07fd, 0x0004): /* MOTU MicroBook II */
+		ep = 0x84;
+		ifnum = 0;
+		goto add_sync_ep_from_ifnum;
 	}
 
 	if (attr == USB_ENDPOINT_SYNC_ASYNC &&
@@ -569,6 +573,9 @@ static int set_sync_endpoint(struct snd_usb_substream *subs,
 	return 0;
 }
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+extern void kick_usbpd_vbus_sm(void);
+#endif
 /*
  * find a matching format and set up the interface
  */
@@ -622,6 +629,12 @@ static int set_format(struct snd_usb_substream *subs, struct audioformat *fmt)
 			dev_err(&dev->dev,
 				"%d:%d: usb_set_interface failed (%d)\n",
 				fmt->iface, fmt->altsetting, err);
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+			if ((0x2717 == USB_ID_VENDOR(subs->stream->chip->usb_id))&&(0x3801 == USB_ID_PRODUCT(subs->stream->chip->usb_id)))
+			{
+				kick_usbpd_vbus_sm();
+			}
+#endif
 			return -EIO;
 		}
 		dev_dbg(&dev->dev, "setting usb interface %d:%d\n",

@@ -217,8 +217,6 @@ source "drivers/tee/Kconfig"
 
 source "drivers/mux/Kconfig"
 
-source "drivers/airoha/Kconfig"
-
 source "drivers/opp/Kconfig"
 
 source "drivers/visorbus/Kconfig"
@@ -230,6 +228,10 @@ source "drivers/slimbus/Kconfig"
 source "drivers/esoc/Kconfig"
 
 source "drivers/sensors/Kconfig"
+
+source "drivers/gps/Kconfig"
+
+source "drivers/halls/Kconfig"
 
 source "drivers/gpu/msm/Kconfig"
 

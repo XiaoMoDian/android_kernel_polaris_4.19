@@ -9,16 +9,27 @@
 #include <linux/gpio.h>
 #include <linux/of_gpio.h>
 #include <linux/pwm.h>
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+#include <linux/leds.h>
+#endif
 #include <video/mipi_display.h>
 
 #include "dsi_panel.h"
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+#include "dsi_display.h"
+#endif
 #include "dsi_ctrl_hw.h"
 #include "dsi_parser.h"
-#include "dsi_mi_feature.h"
-
-#include "dsi_display.h"
 #include "sde_dbg.h"
-#include "dsi_mi_feature.h"
+
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+#include <linux/fs.h>
+#include <asm/uaccess.h>
+#include <asm/fcntl.h>
+
+#include <drm/drm_notifier.h>
+#include <soc/qcom/socinfo.h>
+#endif
 
 /**
  * topology is currently defined by a set of following 3 values:
@@ -38,7 +49,27 @@
 #define DEFAULT_PANEL_PREFILL_LINES	25
 #define MIN_PREFILL_LINES      35
 
-extern void sde_crtc_fod_ui_ready(struct dsi_display *display, int type, int value);
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+#define DISPLAY_OFF_MODE 0x60000
+#define DISPLAY_ON_MODE 0x70000
+
+#define DAY_SECS (60*60*24)
+
+static struct dsi_panel *g_panel;
+static struct dsi_read_config read_reg;
+static int string_merge_into_buf(const char *str, int len, char *buf);
+static int panel_disp_param_send_lock(struct dsi_panel *panel, int param);
+int dsi_display_read_panel(struct dsi_panel *panel, struct dsi_read_config *read_config);
+
+static int string_merge_into_buf(const char *str, int len, char *buf);
+
+enum bkl_dimming_state {
+	STATE_NONE,
+	STATE_DIM_BLOCK,
+	STATE_DIM_RESTORE,
+	STATE_ALL
+};
+#endif
 
 enum dsi_dsc_ratio_type {
 	DSC_8BPC_8BPP,
@@ -79,7 +110,7 @@ static char dsi_dsc_rc_range_min_qp_1_1_scr1[][15] = {
  */
 static char dsi_dsc_rc_range_max_qp_1_1[][15] = {
 	{4, 4, 5, 6, 7, 7, 7, 8, 9, 10, 11, 12, 13, 13, 15},
-	{8, 8, 9, 10, 11, 11, 11, 12, 13, 14, 15, 16, 17, 17, 19},
+	{4, 8, 9, 10, 11, 11, 11, 12, 13, 14, 15, 16, 17, 17, 19},
 	{12, 12, 13, 14, 15, 15, 15, 16, 17, 18, 19, 20, 21, 21, 23},
 	{7, 8, 9, 10, 11, 11, 11, 12, 13, 13, 14, 14, 15, 15, 16},
 	};
@@ -101,6 +132,10 @@ static char dsi_dsc_rc_range_max_qp_1_1_scr1[][15] = {
  */
 static char dsi_dsc_rc_range_bpg_offset[] = {2, 0, 0, -2, -4, -6, -8, -8,
 		-8, -10, -10, -12, -12, -12, -12};
+
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+static int max_lum;
+#endif
 
 int dsi_dsc_create_pps_buf_cmd(struct msm_display_dsc_info *dsc, char *buf,
 				int pps_id)
@@ -338,6 +373,16 @@ static int dsi_panel_gpio_release(struct dsi_panel *panel)
 	return rc;
 }
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+void drm_dsi_ulps_enable(bool enable)
+{
+	if (g_panel) {
+		g_panel->ulps_feature_enabled = enable;
+		g_panel->ulps_suspend_enabled = enable;
+	}
+}
+#endif
+
 int dsi_panel_trigger_esd_attack(struct dsi_panel *panel)
 {
 	struct dsi_panel_reset_config *r_config;
@@ -362,6 +407,14 @@ int dsi_panel_trigger_esd_attack(struct dsi_panel *panel)
 	DSI_ERR("failed to pull down gpio\n");
 	return -EINVAL;
 }
+
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+ void drm_dsi_ulps_suspend_enable(bool enable)
+{
+	if (g_panel)
+		g_panel->ulps_suspend_enabled = enable;
+}
+#endif
 
 static int dsi_panel_reset(struct dsi_panel *panel)
 {
@@ -458,26 +511,10 @@ static int dsi_panel_power_on(struct dsi_panel *panel)
 {
 	int rc = 0;
 
-	if (panel->mi_cfg.is_tddi_flag) {
-		if (!panel->mi_cfg.tddi_doubleclick_flag || panel->mi_cfg.panel_dead_flag) {
-			rc = dsi_pwr_enable_regulator(&panel->power_info, true); // git
-
-			if (gpio_is_valid(panel->reset_config.tp_reset_gpio)
-					&& !panel->reset_gpio_always_on
-					&& panel->mi_cfg.panel_id == 0x4C38314100420400) {
-				rc = gpio_direction_output(panel->reset_config.tp_reset_gpio, 1);
-				if (rc) {
-					DSI_ERR("unable to set direction for gpio [%d]\n",
-							panel->reset_config.tp_reset_gpio);
-				}
-			}
-			if (panel->mi_cfg.panel_dead_flag) {
-				panel->mi_cfg.panel_dead_flag = false;
-			}
-		}
-	} else {
-		rc = dsi_pwr_enable_regulator(&panel->power_info, true);
-	}
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	if (!panel->tddi_doubleclick_flag)
+#endif
+	rc = dsi_pwr_enable_regulator(&panel->power_info, true);
 	if (rc) {
 		DSI_ERR("[%s] failed to enable vregs, rc=%d\n",
 				panel->name, rc);
@@ -490,9 +527,11 @@ static int dsi_panel_power_on(struct dsi_panel *panel)
 		goto error_disable_vregs;
 	}
 
-	/* If LP11_INIT is set, skip panel reset here*/
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	/* If LP11_INIT is set, skip panel reset here */
 	if (panel->lp11_init)
 		goto exit;
+#endif
 
 	rc = dsi_panel_reset(panel);
 	if (rc) {
@@ -522,38 +561,20 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 {
 	int rc = 0;
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	if (!panel->tddi_doubleclick_flag)
+	if (gpio_is_valid(panel->reset_config.reset_gpio))
+		gpio_set_value(panel->reset_config.reset_gpio, 0);
+#endif
+
 	if (gpio_is_valid(panel->reset_config.disp_en_gpio))
 		gpio_set_value(panel->reset_config.disp_en_gpio, 0);
 
-	if (panel->mi_cfg.panel_id == 0x4C334100420200) {
-		mdelay(2);
-	}
-
-	if (panel->mi_cfg.is_tddi_flag) {
-		if (!panel->mi_cfg.tddi_doubleclick_flag || panel->mi_cfg.panel_dead_flag) {
-			if (gpio_is_valid(panel->reset_config.reset_gpio))
-				gpio_set_value(panel->reset_config.reset_gpio, 0);
-
-				if (gpio_is_valid(panel->reset_config.tp_reset_gpio) && !panel->reset_gpio_always_on
-					&& panel->mi_cfg.panel_id == 0x4C38314100420400){
-					rc=gpio_direction_output(panel->reset_config.tp_reset_gpio, 0);
-					if (rc){
-							DSI_ERR("unable to set direction for gpio [%d]\n",
-							panel->reset_config.tp_reset_gpio);
-					}
-				}
-		}
-	} else {
-		if (gpio_is_valid(panel->reset_config.reset_gpio) &&
-						!panel->reset_gpio_always_on)
-			gpio_set_value(panel->reset_config.reset_gpio, 0);
-	}
-
-	if (panel->reset_config.reset_powerdown_delay) {
-		usleep_range(panel->reset_config.reset_powerdown_delay * 1000,
-			(panel->reset_config.reset_powerdown_delay * 1000) + 100);
-		DSI_WARN("reset_powerdown_delay = %d\n", panel->reset_config.reset_powerdown_delay);
-	}
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
+	if (gpio_is_valid(panel->reset_config.reset_gpio) &&
+					!panel->reset_gpio_always_on)
+		gpio_set_value(panel->reset_config.reset_gpio, 0);
+#endif
 
 	if (gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio))
 		gpio_set_value(panel->reset_config.lcd_mode_sel_gpio, 0);
@@ -571,17 +592,17 @@ static int dsi_panel_power_off(struct dsi_panel *panel)
 		       rc);
 	}
 
-	if (!panel->mi_cfg.is_tddi_flag
-			|| (!panel->mi_cfg.tddi_doubleclick_flag || panel->mi_cfg.panel_dead_flag)) {
-		rc = dsi_pwr_enable_regulator(&panel->power_info, false);
-		if (rc)
-			DSI_ERR("[%s] failed to enable vregs, rc=%d\n",
-					panel->name, rc);
-	}
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	if(!panel->tddi_doubleclick_flag)
+#endif
+	rc = dsi_pwr_enable_regulator(&panel->power_info, false);
+	if (rc)
+		DSI_ERR("[%s] failed to enable vregs, rc=%d\n",
+				panel->name, rc);
 
 	return rc;
 }
-int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
+static int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 				enum dsi_cmd_set_type type)
 {
 	int rc = 0, i = 0;
@@ -617,9 +638,6 @@ int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 
 		if (type == DSI_CMD_SET_VID_TO_CMD_SWITCH)
 			cmds->msg.flags |= MIPI_DSI_MSG_ASYNC_OVERRIDE;
-
-		if (type == DSI_CMD_SET_MI_GIR_ON || type == DSI_CMD_SET_MI_GIR_OFF)
-			cmds->msg.flags |= MIPI_DSI_MSG_CMD_DMA_SCHED;
 
 		len = ops->transfer(panel->host, &cmds->msg);
 		if (len < 0) {
@@ -699,36 +717,7 @@ static int dsi_panel_wled_register(struct dsi_panel *panel,
 	return 0;
 }
 
-static int dsi_panel_wled_register_a(struct dsi_panel *panel,
-		struct dsi_backlight_config *bl)
-{
-	struct backlight_device *bd;
-
-	bd = backlight_device_get_by_type_a(BACKLIGHT_RAW);
-	if (!bd) {
-		DSI_ERR("[%s] fail raw backlight register\n", panel->name);
-		return -EPROBE_DEFER;
-	}
-
-	bl->raw_bd = bd;
-	return 0;
-}
-
-static int dsi_panel_wled_register_b(struct dsi_panel *panel,
-		struct dsi_backlight_config *bl)
-{
-	struct backlight_device *bd;
-
-	bd = backlight_device_get_by_type_b(BACKLIGHT_RAW);
-	if (!bd) {
-		DSI_ERR("[%s] fail raw backlight register\n", panel->name);
-		return -EPROBE_DEFER;
-	}
-
-	bl->raw_bd = bd;
-	return 0;
-}
-
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 static int dsi_panel_dcs_set_display_brightness_c2(struct mipi_dsi_device *dsi,
 			u32 bl_lvl)
 {
@@ -742,70 +731,310 @@ static int dsi_panel_dcs_set_display_brightness_c2(struct mipi_dsi_device *dsi,
 
 	return mipi_dsi_dcs_write(dsi, 0xC2, payload, sizeof(payload));
 }
+#endif
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+enum {
+	DDIC_VER_0,
+	DDIC_VER_1 = 0x01,
+	DDIC_VER_2 = 0x02,
+};
 
+#define NIGHT_MODE_BRIGHT_THRESHOLD (12)
+static int do_night_bright_map(struct dsi_panel *panel,
+	u32 bl_lvl)
+{
+	if (!panel || (bl_lvl > 0xffff)) {
+		DSI_ERR("%s: invalid params\n", __func__);
+		return bl_lvl;
+	}
 
-int dsi_panel_update_backlight(struct dsi_panel *panel,
+	if (bl_lvl == 0 || bl_lvl >= NIGHT_MODE_BRIGHT_THRESHOLD)
+		return bl_lvl;
+
+	if (bl_lvl < 4)
+		bl_lvl = 8;
+	else if (bl_lvl < 7)
+		bl_lvl = 9;
+	else if (bl_lvl < 10)
+		bl_lvl = 10;
+	else
+		bl_lvl = 11;
+
+	DSI_INFO("[LCD]%s: map_bl = %d\n", __func__, bl_lvl);
+	return bl_lvl;
+}
+#endif
+
+static int dsi_panel_update_backlight(struct dsi_panel *panel,
 	u32 bl_lvl)
 {
 	int rc = 0;
 	struct mipi_dsi_device *dsi;
-	struct dsi_panel_mi_cfg *mi_cfg = &panel->mi_cfg;
-	static int use_count = 10;
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 	struct dsi_backlight_config *bl;
+#endif
 
 	if (!panel || (bl_lvl > 0xffff)) {
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	if (!panel->panel_initialized) {
+		DSI_ERR("panel not initialized\n");
+		return -EINVAL;
+	}
+#endif
+
 	dsi = &panel->mipi_device;
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 	bl = &panel->bl_config;
+#endif
 
 	if (panel->bl_config.bl_inverted_dbv)
 		bl_lvl = (((bl_lvl & 0xff) << 8) | (bl_lvl >> 8));
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	if (panel->bl_config.dcs_type_ss) {
+		if (panel->bl_config.ss_panel_id == DDIC_VER_1)
+			bl_lvl = do_night_bright_map(panel, bl_lvl);
+
+		rc = mipi_dsi_dcs_set_display_brightness_ss(dsi, bl_lvl);
+	} else {
+		rc = mipi_dsi_dcs_set_display_brightness(dsi, bl_lvl);
+	}
+#else
 	if (panel->bl_config.bl_dcs_subtype == 0xc2)
 		rc = dsi_panel_dcs_set_display_brightness_c2(dsi, bl_lvl);
-	else if (panel->mi_cfg.bl_is_big_endian) {
-		if ((!mi_cfg->last_bl_level && bl_lvl) ||
-			(mi_cfg->last_bl_level && !bl_lvl))
-			use_count = 10;
-
-		if (use_count-- > 0 && mi_cfg->last_bl_level != bl_lvl)
-			DSI_INFO("set backlight from %d to %d\n",
-				mi_cfg->last_bl_level, bl_lvl);
-
-		if (!mi_cfg->in_aod &&mi_cfg->vi_setting_enabled) {
-			if (bl_lvl >= mi_cfg->vi_switch_threshold) {
-				rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_VI_SETTING_HIGH);
-			} else {
-				rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_VI_SETTING_LOW);
-			}
-		}
-		rc = mipi_dsi_dcs_set_display_brightness_big_endian(dsi, bl_lvl);
-	} else
+	else
 		rc = mipi_dsi_dcs_set_display_brightness(dsi, bl_lvl);
+#endif
 
 	if (rc < 0)
 		DSI_ERR("failed to update dcs backlight:%d\n", bl_lvl);
 
-	if (mi_cfg->local_hbm_enabled) {
-		if (bl_lvl > 2047 && mi_cfg->dim_fp_dbv_max_in_hbm_flag == false) {
-			dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_DIM_FP_DBV_MAX_IN_HBM);
-			mi_cfg->dim_fp_dbv_max_in_hbm_flag = true;
-			DSI_INFO("set DSI_CMD_SET_MI_DIM_FP_DBV_MAX to hbm\n");
-		} else if (bl_lvl <= 2047 && mi_cfg->dim_fp_dbv_max_in_hbm_flag == true) {
-			dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_DIM_FP_DBV_MAX_IN_NORMAL);
-			mi_cfg->dim_fp_dbv_max_in_hbm_flag = false;
-			DSI_INFO("set DSI_CMD_SET_MI_DIM_FP_DBV_MAX to normal\n");
-		}
-		if(panel->mi_cfg.local_hbm_cur_status) {
-			mi_dsi_panel_set_fod_brightness(dsi, bl_lvl);
-		}
-	}
 	return rc;
 }
+
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+static void dsi_panel_wled_cabc_ctrl(struct led_trigger *trig, bool enable)
+{
+	struct led_classdev *led_cdev;
+
+	if (!trig)
+		return;
+
+	//read_lock(&trig->leddev_list_lock);
+	list_for_each_entry(led_cdev, &trig->led_cdevs, trig_list)
+		spmi_wled_cabc(led_cdev, enable);
+	//read_unlock(&trig->leddev_list_lock);
+}
+
+static void dsi_panel_offon_mode_control(struct dsi_panel *panel, u32 bl_lvl)
+{
+	struct dsi_backlight_config *bl = &panel->bl_config;
+	int ret;
+
+	if (!panel->onoff_mode_enabled)
+		return;
+
+	if (bl_lvl == 0) {
+		if (panel->last_bl_lvl != 0) {
+			if (!panel->dsi_panel_off_mode) {
+				DSI_DEBUG("%s: set display off when bl_level=0\n", __func__);
+				panel->dsi_panel_off_mode = true;
+
+				if (panel->disable_cabc) {
+					panel->brightness_cmds.enabled = true;
+					panel->brightness_cmds.cmds_rlen = 1;
+					panel->brightness_cmds.read_cmd =
+						panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_READ_BRIGHTNESS];
+
+					ret = panel_disp_param_send_lock(panel, 0x10000000);
+
+					if (ret > 0 && panel->last_bl_lvl * panel->brightness_cmds.rbuf[0] >= 255)
+						led_trigger_event(bl->wled, panel->last_bl_lvl * panel->brightness_cmds.rbuf[0] / 255);
+
+					dsi_panel_wled_cabc_ctrl(bl->wled, 0);
+				}
+
+				set_skip_panel_dead(true);
+				DSI_INFO("%s: set set_skip_panel_dead = true \n", __func__);
+				panel_disp_param_send_lock(panel, DISPLAY_OFF_MODE);
+
+				if (panel->disable_cabc)
+					dsi_panel_wled_cabc_ctrl(bl->wled, 1);
+			}
+		}
+	} else {
+		if (panel->last_bl_lvl == 0 && panel->dsi_panel_off_mode == true) {
+			DSI_DEBUG("%s: set display on when last_bl_lvl=0\n", __func__);
+			panel->dsi_panel_off_mode = false;
+
+			set_skip_panel_dead(false);
+			DSI_INFO("%s: set set_skip_panel_dead = false \n", __func__);
+			panel_disp_param_send_lock(panel, DISPLAY_ON_MODE);
+		}
+	}
+
+	return;
+}
+
+int dsi_panel_set_doze_backlight(struct dsi_display *display, u32 bl_lvl)
+{
+	int rc = 0;
+	struct dsi_panel *panel = NULL;
+	struct drm_device *drm_dev = NULL;
+
+	if (!display || !display->panel || !display->drm_dev) {
+		pr_err("invalid display/panel/drm_dev\n");
+		return -EINVAL;
+	}
+	panel = display->panel;
+	drm_dev = display->drm_dev;
+
+	mutex_lock(&panel->panel_lock);
+
+	if (panel->fod_hbm_enabled) {
+		pr_info("%s FOD HBM open, skip value:%u\n", __func__, bl_lvl);
+		mutex_unlock(&panel->panel_lock);
+		return rc;
+	}
+
+	if (bl_lvl > panel->doze_backlight_threshold) {
+		if (drm_dev->doze_brightness != DOZE_BRIGHTNESS_HBM) {
+			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DOZE_HBM);
+			if (rc)
+				pr_err("[%s] failed to send DSI_CMD_SET_DOZE_LBM cmd, rc=%d\n",
+					   panel->name, rc);
+			drm_dev->doze_brightness = DOZE_BRIGHTNESS_HBM;
+		}
+		panel->in_aod = true;
+
+	} else if (bl_lvl <= panel->doze_backlight_threshold && bl_lvl > 0) {
+		if (drm_dev->doze_brightness != DOZE_BRIGHTNESS_LBM) {
+			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DOZE_LBM);
+			if (rc)
+				pr_err("[%s] failed to send DSI_CMD_SET_DOZE_HBM cmd, rc=%d\n",
+				       panel->name, rc);
+			drm_dev->doze_brightness = DOZE_BRIGHTNESS_LBM;
+		}
+		panel->in_aod = true;
+	} else {
+		drm_dev->doze_brightness = DOZE_BRIGHTNESS_INVALID;
+	}
+
+	mutex_unlock(&panel->panel_lock);
+
+	pr_info("%s value:%u\n", __func__, drm_dev->doze_brightness);
+	return rc;
+}
+
+/*
+Name: bl_mapping;
+Function: map backlight value base on panel max backlight
+and typical ax backlight, to make sure the same backlight
+setting corresponds the same brightness(nit).
+max_lum x 60% = nit_threshold, for this panel, nit below nit_threshold
+							  is the same with typical panel
+in_threshold/4095 = nitt_threshold/500  find the input index of nit_threshold
+									   on typical panel
+out_threshold = in_threshold*500/max_lum  find the out threshold index
+
+then we get 3 points:(0,0),(in_threshold,out_threshold),(4095,4095)
+for input smaller than in_threshold, mapping formula is
+out = in*k1;  k1 = max_lum/500;
+for input lager than in_threshold, mapping formula is
+out = in*k2 + b;  k2 and b can calculate from (in_threshold,out_threshold) and (4095,4095)
+*/
+int bl_mapping(struct dsi_panel *panel, int in)
+{
+	int out;
+	int threshold = 60;
+	int max_lvl = panel->bl_config.brightness_max_level;
+	int typ = panel->panel_bl_info[1];
+	int nit_threshold = max_lum * threshold / 100;
+	int in_threshold = max_lvl * nit_threshold / typ;
+	int out_threshold = in_threshold * typ / max_lum;
+	int delta_y = max_lvl - out_threshold;
+	int delta_x = max_lvl - in_threshold;
+	int b = max_lvl - delta_y * max_lvl / delta_x;
+
+	if (in < in_threshold)
+		out = in * typ / max_lum;
+	else
+		out = in * delta_y / delta_x + b;
+
+	return out;
+}
+
+int set_panel_max_luminance(struct dsi_panel *panel)
+{
+	int panel_min_luminance = panel->panel_bl_info[2];
+	int panel_max_luminance = panel->panel_bl_info[3];
+	int reg_value = 0;
+	int rc = 0;
+
+	sscanf(panel->panel_read_data, "p0=%d", &reg_value);
+	max_lum = panel->panel_bl_info[0] + reg_value*3/2;
+	pr_info("%s:reg value %d, max bl %d\n", __func__, reg_value, max_lum);
+
+	if (max_lum > panel_max_luminance || max_lum < panel_min_luminance) {
+		pr_err("panel max brightness out of range!\n");
+		max_lum = max_lum > panel_max_luminance ? panel_max_luminance : panel_min_luminance;
+	}
+
+	return rc;
+
+}
+
+void dsi_panel_backlight_consistency(struct dsi_panel *panel, u32 *bl_lvl)
+{
+	int new_bl_lvl;
+
+	if (panel->panel_bl_info[0] != 0 && max_lum) {
+		new_bl_lvl = bl_mapping(panel, *bl_lvl);
+		if (new_bl_lvl < 0 || new_bl_lvl > panel->bl_config.brightness_max_level) {
+			pr_err("mapped backlight %d out of range\n", new_bl_lvl);
+			new_bl_lvl = *bl_lvl;
+		}
+		*bl_lvl = new_bl_lvl;
+	}
+
+	return;
+}
+
+int dsi_panel_enable_doze_backlight(struct dsi_panel *panel, u32 bl_lvl)
+{
+	int rc = 0;
+	u32 bl_temp;
+	struct dsi_backlight_config *bl = &panel->bl_config;
+
+	DSI_DEBUG("enable doze backlight type:%d lvl:%d\n", bl->type, bl_lvl);
+
+	mutex_lock(&panel->panel_lock);
+
+	if (bl->doze_brightness_varible_flag) {
+		if (bl_lvl == 0 && panel->bl_config.bl_remap_flag
+				&& panel->bl_config.brightness_max_level && panel->bl_config.bl_max_level) {
+			bl_temp = (panel->bl_config.bl_max_level - panel->bl_config.bl_min_level) * bl_lvl / panel->bl_config.brightness_max_level
+						+ panel->bl_config.bl_min_level;
+			rc = dsi_panel_update_backlight(panel, bl_temp);
+		}
+	} else {
+		rc = dsi_panel_update_backlight(panel, bl_lvl);
+	}
+
+	panel->last_bl_lvl = bl_lvl;
+	if (!bl_lvl && panel->hist_bl_offset)
+		panel->hist_bl_offset = 0;
+
+	mutex_unlock(&panel->panel_lock);
+
+	return rc;
+}
+#endif
 
 static int dsi_panel_update_pwm_backlight(struct dsi_panel *panel,
 	u32 bl_lvl)
@@ -858,131 +1087,68 @@ error:
 	return rc;
 }
 
-bool dc_skip_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
-{
-	struct dsi_panel_mi_cfg *mi_cfg = &panel->mi_cfg;
-/* 1. dc enable is 1;
- * 2. bl lvl should less than dc theshold;
- * 3. bl lvl not 0, we should not skip set 0;
- * 4. dc type is 1 means need backlight control here, 0 means IC can switch automatically.
- * When meet all the 4 conditions at the same time, skip set this bl.
- */
-	if (mi_cfg->dc_enable && bl_lvl < mi_cfg->dc_threshold && bl_lvl != 0 && mi_cfg->dc_type) {
-		return true;
-	} else {
-		return false;
-	}
-}
-
-static u32 dsi_panel_get_backlight(struct dsi_panel *panel)
-{
-	return panel->bl_config.bl_level;
-}
-
-static u32 interpolate(uint32_t x, uint32_t xa, uint32_t xb, uint32_t ya, uint32_t yb)
-{
-	return ya - (ya - yb) * (x - xa) / (xb - xa);
-}
-
-u32 dsi_panel_get_fod_dim_alpha(struct dsi_panel *panel)
-{
-	u32 brightness = dsi_panel_get_backlight(panel);
-	int i;
-
-	if (!panel->fod_dim_lut)
-		return 0;
-
-	for (i = 0; i < panel->fod_dim_lut_count; i++)
-		if (panel->fod_dim_lut[i].brightness >= brightness)
-			break;
-
-	if (i == 0)
-		return panel->fod_dim_lut[i].alpha;
-
-	if (i == panel->fod_dim_lut_count)
-		return panel->fod_dim_lut[i - 1].alpha;
-
-	return interpolate(brightness,
-			panel->fod_dim_lut[i - 1].brightness, panel->fod_dim_lut[i].brightness,
-			panel->fod_dim_lut[i - 1].alpha, panel->fod_dim_lut[i].alpha);
-}
-
-int dsi_panel_set_fod_hbm(struct dsi_panel *panel, bool status)
-{
-	int rc = 0;
-
-	if (status) {
-		dsi_panel_set_disp_param(panel, DISPPARAM_HBM_FOD_ON);
-	} else {
-		dsi_panel_set_disp_param(panel, DISPPARAM_HBM_FOD_OFF);
-	}
-
-	return rc;
-}
-
 int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 {
 	int rc = 0;
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	u32 bl_temp = 0;
+#endif
 	struct dsi_backlight_config *bl = &panel->bl_config;
-	struct dsi_backlight_config *bl_slaver = &panel->bl_slaver_config;
-	struct dsi_panel_mi_cfg *mi_cfg = &panel->mi_cfg;
 
 	if (panel->host_config.ext_bridge_mode)
 		return 0;
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	dsi_panel_offon_mode_control(panel, bl_lvl);
+
+	mutex_lock(&panel->panel_lock);
+	if (bl_lvl && panel->hist_bl_offset && panel->hist_bl_offset < HIST_BL_OFFSET_LIMIT) {
+		bl_lvl = bl_lvl + panel->hist_bl_offset;
+		pr_info("set backlight offset:%d\n", bl_lvl);
+	}
+
+	/* add for backlight consistency */
+	dsi_panel_backlight_consistency(panel, &bl_lvl);
+
+	if (panel->bl_config.bl_remap_flag && panel->bl_config.brightness_max_level
+		&& panel->bl_config.bl_max_level) {
+		/*
+		 * map UI brightness into driver backlight level
+		 * y = kx+b;
+		 */
+		if (bl_lvl == 0)
+			bl_temp = (panel->bl_config.bl_max_level - panel->bl_config.bl_min_level) * bl_lvl / panel->bl_config.brightness_max_level
+						+ panel->bl_config.bl_min_level;
+		else
+			bl_temp = (panel->bl_config.bl_max_level - panel->bl_config.bl_typical_level) * bl_lvl / panel->bl_config.brightness_max_level
+						+ panel->bl_config.bl_typical_level;
+	} else {
+		bl_temp = bl_lvl;
+	}
+
+	DSI_DEBUG("backlight type:%d lvl:%d\n", bl->type, bl_temp);
+	if (panel->dc_enable && bl_temp < panel->dc_threshold && bl_temp != 0) {
+		pr_info("skip set backlight bacase dc enable %d, bl %d, last_bl %d\n", panel->dc_enable, bl_temp, panel->last_bl_lvl);
+		mutex_unlock(&panel->panel_lock);
+		return rc;
+	}
+#else
 	DSI_DEBUG("backlight type:%d lvl:%d\n", bl->type, bl_lvl);
-
-	/* lmi panel must restore to last_bl_level to avoid flash high
-	 * brightness white exiting app lock with DC on (MIUI-1755728),
-	 * must make sure last_bl_level is correct. */
-	if (mi_cfg->dc_type == 2 && mi_cfg->last_bl_level != bl_lvl) {
-		mi_cfg->last_bl_level = bl_lvl;
-		if (bl_lvl)
-			mi_cfg->last_nonzero_bl_level = bl_lvl;
-	}
-
-	if (dc_skip_set_backlight(panel, bl_lvl)) {
-		DSI_INFO("skip set backlight bacase dc enable %d, bl %d\n",
-			panel->mi_cfg.dc_enable, bl_lvl);
-		return rc;
-	}else if (!panel->mi_cfg.bl_enable) {
-		mi_cfg->last_bl_level = bl_lvl;
-		if (bl_lvl)
-			mi_cfg->last_nonzero_bl_level = bl_lvl;
-		return rc;
-	}
-
-	if (0 == bl_lvl && (panel->host_config.cphy_strength || panel->mi_cfg.panel_id == 0x4C38314100420400)){
-		dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_INSERT_BLACK);
-		usleep_range((6 * 1000),(6 * 1000) + 10);
-	}
-
+#endif
 	switch (bl->type) {
 	case DSI_BACKLIGHT_WLED:
-		if (panel->mi_cfg.panel_id == 0x4C38314100420400){
-			rc = backlight_device_set_brightness(bl->raw_bd, bl_lvl);
-			rc = backlight_device_set_brightness(bl_slaver->raw_bd,bl_lvl);
-		}else{
-			rc = backlight_device_set_brightness(bl->raw_bd, bl_lvl);
-		}
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+		rc = backlight_device_set_brightness(bl->raw_bd, bl_temp);
+#else
+		rc = backlight_device_set_brightness(bl->raw_bd, bl_lvl);
+#endif
 		break;
 	case DSI_BACKLIGHT_DCS:
-		if (mi_cfg->fod_backlight_flag) {
-			DSI_INFO("fod_backlight_flag set, skip set backlight %d\n", bl_lvl);
-		} else {
-			if (mi_cfg->hbm_51_ctrl_flag &&
-				(mi_cfg->fod_hbm_enabled || 
-				 (mi_cfg->thermal_hbm_disabled && bl_lvl > 2047 && mi_cfg->last_bl_level > 0) || 
-				 (mi_cfg->hbm_enabled && !mi_cfg->hbm_brightness && !mi_cfg->thermal_hbm_disabled))) {
-				DSI_INFO("fod_hbm_enabled(%d), hbm_enabled(%d), thermal_hbm_disabled(%d), skip set backlight %d\n", 
-						mi_cfg->fod_hbm_enabled, mi_cfg->hbm_enabled, mi_cfg->thermal_hbm_disabled, bl_lvl);
-			} else if (mi_cfg->thermal_hbm_disabled && bl_lvl > 2047 && mi_cfg->last_bl_level == 0) {
-				bl_lvl = 2047;
-				rc = dsi_panel_update_backlight(panel, bl_lvl);
-			} else {
-				rc = dsi_panel_update_backlight(panel, bl_lvl);
-			}
-		}
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+		rc = dsi_panel_update_backlight(panel, bl_temp);
+#else
+		rc = dsi_panel_update_backlight(panel, bl_lvl);
+#endif
 		break;
 	case DSI_BACKLIGHT_EXTERNAL:
 		break;
@@ -994,31 +1160,22 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 		rc = -ENOTSUPP;
 	}
 
-	if ((mi_cfg->last_bl_level == 0 || (mi_cfg->dimming_state == STATE_DIM_RESTORE)) && bl_lvl) {
-		if (mi_cfg->panel_on_dimming_delay)
-			schedule_delayed_work(&mi_cfg->dimming_enable_delayed_work,
-				msecs_to_jiffies(mi_cfg->panel_on_dimming_delay));
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	if ((panel->last_bl_lvl == 0 || (panel->skip_dimmingon == STATE_DIM_RESTORE)) && bl_lvl) {
+		if (panel->panel_on_dimming_delay)
+			schedule_delayed_work(&panel->cmds_work,
+				msecs_to_jiffies(panel->panel_on_dimming_delay));
 
-		if (mi_cfg->dimming_state == STATE_DIM_RESTORE)
-			mi_cfg->dimming_state = STATE_NONE;
+		if (panel->skip_dimmingon == STATE_DIM_RESTORE)
+			panel->skip_dimmingon = STATE_NONE;
 	}
+	panel->last_bl_lvl = bl_lvl;
+	if (!bl_lvl && panel->hist_bl_offset)
+		panel->hist_bl_offset = 0;
 
-	if (mi_cfg->last_bl_level == 0 && bl_lvl && (panel->host_config.cphy_strength || panel->mi_cfg.panel_id == 0x4C38314100420400)){
-		DSI_INFO("disable insert black \n");
-		dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISABLE_INSERT_BLACK);
-	}
+	mutex_unlock(&panel->panel_lock);
+#endif
 
-	if (bl_lvl > 0 && mi_cfg->last_bl_level == 0 && mi_cfg->dc_type) {
-		DSI_INFO("crc off\n");
-		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_CRC_OFF);
-	}
-	if (bl_lvl == 0 && mi_cfg->dc_type) {
-		DSI_INFO("DC off\n");
-		mi_cfg->dc_enable = false;
-	}
-	mi_cfg->last_bl_level = bl_lvl;
-	if (bl_lvl)
-		mi_cfg->last_nonzero_bl_level = bl_lvl;
 	return rc;
 }
 
@@ -1078,20 +1235,13 @@ static int dsi_panel_bl_register(struct dsi_panel *panel)
 {
 	int rc = 0;
 	struct dsi_backlight_config *bl = &panel->bl_config;
-	struct dsi_backlight_config *bl_slaver = &panel->bl_slaver_config;
 
 	if (panel->host_config.ext_bridge_mode)
 		return 0;
 
 	switch (bl->type) {
 	case DSI_BACKLIGHT_WLED:
-		if (panel->mi_cfg.panel_id == 0x4C38314100420400){
-			// L81A dual backlight
-			rc = dsi_panel_wled_register_a(panel, bl);
-			rc = dsi_panel_wled_register_b(panel, bl_slaver);
-		}else{
-			rc = dsi_panel_wled_register(panel, bl);
-		}
+		rc = dsi_panel_wled_register(panel, bl);
 		break;
 	case DSI_BACKLIGHT_DCS:
 		break;
@@ -1470,7 +1620,7 @@ static int dsi_panel_parse_misc_host_config(struct dsi_host_common_cfg *host,
 					    struct dsi_parser_utils *utils,
 					    const char *name)
 {
-	u32 val = 0, line_no = 0, window = 0;
+	u32 val = 0;
 	int rc = 0;
 	bool panel_cphy_mode = false;
 
@@ -1501,40 +1651,10 @@ static int dsi_panel_parse_misc_host_config(struct dsi_host_common_cfg *host,
 
 	host->force_hs_clk_lane = utils->read_bool(utils->data,
 					"qcom,mdss-dsi-force-clock-lane-hs");
-
-	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-clk-strength", &val);
-	if (!rc) {
-		host->clk_strength = val;
-		DSI_INFO("[%s] clk_strength = %d\n", name, val);
-	} else {
-		host->clk_strength = 0;
-		DSI_INFO("[%s] clk_strength default value = %d\n", name, val);
-	}
-
 	panel_cphy_mode = utils->read_bool(utils->data,
 					"qcom,panel-cphy-mode");
 	host->phy_type = panel_cphy_mode ? DSI_PHY_TYPE_CPHY
 						: DSI_PHY_TYPE_DPHY;
-
-	host->cphy_strength = utils->read_bool(utils->data,
-					"qcom,mdss-dsi-cphy-strength");
-
-	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-dma-schedule-line",
-			&line_no);
-	if (rc)
-		host->dma_sched_line = 0;
-	else
-		host->dma_sched_line = line_no;
-
-	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-dma-schedule-window",
-				&window);
-	if (rc)
-		host->dma_sched_window = 0;
-	else
-		host->dma_sched_window = window;
- 
-	DSI_DEBUG("[%s] DMA scheduling parameters Line: %d Window: %d\n", name,
-		host->dma_sched_line, host->dma_sched_window);
 
 	return 0;
 }
@@ -1870,6 +1990,7 @@ static int dsi_panel_parse_video_host_config(struct dsi_video_engine_cfg *cfg,
 	const char *traffic_mode;
 	u32 vc_id = 0;
 	u32 val = 0;
+	u32 line_no = 0;
 
 	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-h-sync-pulse", &val);
 	if (rc) {
@@ -1930,6 +2051,17 @@ static int dsi_panel_parse_video_host_config(struct dsi_video_engine_cfg *cfg,
 		cfg->vc_id = 0;
 	} else {
 		cfg->vc_id = vc_id;
+	}
+
+	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-dma-schedule-line",
+				  &line_no);
+	if (rc) {
+		DSI_DEBUG("[%s] set default dma scheduling line no\n", name);
+		cfg->dma_sched_line = 0x1;
+		/* do not fail since we have default value */
+		rc = 0;
+	} else {
+		cfg->dma_sched_line = line_no;
 	}
 
 error:
@@ -2104,118 +2236,69 @@ const char *cmd_set_prop_map[DSI_CMD_SET_MAX] = {
 	"qcom,cmd-to-video-mode-post-switch-commands",
 	"qcom,video-to-cmd-mode-switch-commands",
 	"qcom,video-to-cmd-mode-post-switch-commands",
-	"qcom,mdss-dsi-panel-status-offset-command",
 	"qcom,mdss-dsi-panel-status-command",
 	"qcom,mdss-dsi-lp1-command",
 	"qcom,mdss-dsi-lp2-command",
 	"qcom,mdss-dsi-nolp-command",
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	"qcom,mdss-dsi-doze-hbm-command",
+	"qcom,mdss-dsi-doze-lbm-command",
+#endif
 	"PPS not parsed from DTSI, generated dynamically",
 	"ROI not parsed from DTSI, generated dynamically",
 	"qcom,mdss-dsi-timing-switch-command",
 	"qcom,mdss-dsi-post-mode-switch-on-command",
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	"qcom,mdss-dsi-dispparam-warm-command",
+	"qcom,mdss-dsi-dispparam-default-command",
+	"qcom,mdss-dsi-dispparam-cold-command",
+	"qcom,mdss-dsi-dispparam-papermode-command",
+	"qcom,mdss-dsi-dispparam-papermode1-command",
+	"qcom,mdss-dsi-dispparam-papermode2-command",
+	"qcom,mdss-dsi-dispparam-papermode3-command",
+	"qcom,mdss-dsi-dispparam-papermode4-command",
+	"qcom,mdss-dsi-dispparam-papermode5-command",
+	"qcom,mdss-dsi-dispparam-papermode6-command",
+	"qcom,mdss-dsi-dispparam-papermode7-command",
+	"qcom,mdss-dsi-dispparam-normal1-command",
+	"qcom,mdss-dsi-dispparam-normal2-command",
+	"qcom,mdss-dsi-dispparam-srgb-command",
+	"qcom,mdss-dsi-dispparam-ceon-command",
+	"qcom,mdss-dsi-dispparam-ceoff-command",
+	"qcom,mdss-dsi-dispparam-cabcuion-command",
+	"qcom,mdss-dsi-dispparam-cabcstillon-command",
+	"qcom,mdss-dsi-dispparam-cabcmovieon-command",
+	"qcom,mdss-dsi-dispparam-cabcoff-command",
+	"qcom,mdss-dsi-dispparam-skince-cabcuion-command",
+	"qcom,mdss-dsi-dispparam-skince-cabcstillon-command",
+	"qcom,mdss-dsi-dispparam-skince-cabcmovieon-command",
+	"qcom,mdss-dsi-dispparam-skince-cabcoff-command",
+	"qcom,mdss-dsi-dispparam-dimmingon-command",
+	"qcom,mdss-dsi-dispparam-dimmingoff-command",
+	"qcom,mdss-dsi-dispparam-acl-off-command",
+	"qcom,mdss-dsi-dispparam-acl-l1-command",
+	"qcom,mdss-dsi-dispparam-acl-l2-command",
+	"qcom,mdss-dsi-dispparam-acl-l3-command",
+	"qcom,mdss-dsi-dispparam-hbm-on-command",
+	"qcom,mdss-dsi-dispparam-hbm-off-command",
+	"qcom,mdss-dsi-dispparam-hbm-fod-on-command",
+	"qcom,mdss-dsi-dispparam-hbm-fod-off-command",
+	"qcom,mdss-dsi-dispparam-hbm-fod2norm-command",
+	"qcom,mdss-dsi-displayoff-command",
+	"qcom,mdss-dsi-displayon-command",
+	"qcom,mdss-dsi-dispparam-xy-coordinate-command",
+	"qcom,mdss-dsi-read-brightness-command",
+	"qcom,mdss-dsi-dispparam-max-luminance-command",
+	"qcom,mdss-dsi-dispparam-max-luminance-valid-command",
+	"qcom,mdss-dsi-dispparam-crc-srgb-on-command",
+	"qcom,mdss-dsi-dispparam-crc-dcip3-on-command",
+	"qcom,mdss-dsi-dispparam-crc-off-command",
+	"qcom,mdss-dsi-read-panel-id-command",
+	"qcom,mdss-dsi-dispparam-flash-test-on-command",
+	"qcom,mdss-dsi-dispparam-flash-test-off-command",
+#endif
 	"qcom,mdss-dsi-qsync-on-commands",
 	"qcom,mdss-dsi-qsync-off-commands",
-	/* xiaomi add start */
-	"mi,mdss-dsi-ceon-command",
-	"mi,mdss-dsi-ceoff-command",
-	"mi,mdss-dsi-cabcuion-command",
-	"mi,mdss-dsi-cabcstillon-command",
-	"mi,mdss-dsi-cabcmovieon-command",
-	"mi,mdss-dsi-cabcoff-command",
-	"mi,mdss-dsi-skince-cabcuion-command",
-	"mi,mdss-dsi-skince-cabcstillon-command",
-	"mi,mdss-dsi-skince-cabcmovieon-command",
-	"mi,mdss-dsi-skince-cabcoff-command",
-	"mi,mdss-dsi-dimmingon-command",
-	"mi,mdss-dsi-dimmingoff-command",
-	"mi,mdss-dsi-acl-off-command",
-	"mi,mdss-dsi-acl-l1-command",
-	"mi,mdss-dsi-acl-l2-command",
-	"mi,mdss-dsi-acl-l3-command",
-	"mi,mdss-dsi-lcd-hbm-l1-on-command",
-	"mi,mdss-dsi-lcd-hbm-l2-on-command",
-	"mi,mdss-dsi-lcd-hbm-l3-on-command",
-	"mi,mdss-dsi-lcd-hbm-off-command",
-	"mi,mdss-dsi-hbm-on-command",
-	"mi,mdss-dsi-hbm-off-command",
-	"mi,mdss-dsi-hbm-fod-on-command",
-	"mi,mdss-dsi-hbm-fod-off-command",
-	"mi,mdss-dsi-fod-lhbm-white-1000nit-command",
-	"mi,mdss-dsi-fod-lhbm-white-110nit-command",
-	"mi,mdss-dsi-fod-lhbm-green-500nit-command",
-	"mi,mdss-dsi-fod-lhbm-off-command",
-	"mi,mdss-dsi-fod-lhbm-green-500nit-read-pre-command",
-	"mi,mdss-dsi-fod-lhbm-green-500nit-read-command",
-	"mi,mdss-dsi-fod-lhbm-white-1000nit-giroff-read-pre-command",
-	"mi,mdss-dsi-fod-lhbm-white-1000nit-giron-read-pre-command",
-	"mi,mdss-dsi-fod-lhbm-white-110nit-giroff-read-pre-command",
-	"mi,mdss-dsi-fod-lhbm-white-110nit-giron-read-pre-command",
-	"mi,mdss-dsi-fod-lhbm-white-1000nit-read-offest-command",
-	"mi,mdss-dsi-fod-lhbm-white-110nit-read-offest-command",
-	"mi,mdss-dsi-fod-lhbm-white-read-B2-command",
-	"mi,mdss-dsi-fod-lhbm-white-read-B5-command",
-	"mi,mdss-dsi-fod-lhbm-white-read-B8-command",
-	"mi,mdss-dsi-hbm-hdr-on-command",
-	"mi,mdss-dsi-hbm-hdr-off-command",
-	"mi,mdss-dsi-hbm-fod2norm-command",
-	"mi,mdss-dsi-normal1-command",
-	"mi,mdss-dsi-crc-dcip3-command",
-	"mi,mdss-dsi-srgb-command",
-	"mi,mdss-dsi-doze-hbm-command",
-	"mi,mdss-dsi-doze-lbm-command",
-	"mi,mdss-dsi-crc-off-command",
-	"mi,mdss-dsi-elvss-dimming-off-command",
-	"mi,mdss-dsi-flat-on-command",
-	"mi,mdss-dsi-flat-off-command",
-	"mi,mdss-dsi-gir-on-command",
-	"mi,mdss-dsi-gir-off-command",
-	"mi,mdss-dsi-gir-read-reg-pre-command",
-	"mi,mdss-dsi-gir-off-read-reg-pre-command",
-	"mi,mdss-dsi-gir-read-reg-command",
-	"mi,mdss-dsi-timing-switch-gir-on-command",
-	"mi,mdss-dsi-level2-key-enable-command",
-	"mi,mdss-dsi-gamma-otp-read-c8-command",
-	"mi,mdss-dsi-gamma-otp-read-c9-command",
-	"mi,mdss-dsi-gamma-otp-read-b3-pre-command",
-	"mi,mdss-dsi-gamma-otp-read-b3-command",
-	"mi,mdss-dsi-level2-key-disable-command",
-	"mi,mdss-dsi-gamma-flash-read-pre-command",
-	"mi,mdss-dsi-gamma-read-fb-command",
-	"mi,mdss-dsi-white-point-read-command",
-	"mi,mdss-dsi-elvss-dimming-offset-command",
-	"mi,mdss-dsi-elvss-dimming-read-command",
-	"mi,mdss-dsi-dc-on-command",
-	"mi,mdss-dsi-dc-off-command",
-	"mi,mdss-dsi-vi-setting-low-command",
-	"mi,mdss-dsi-vi-setting-high-command",
-	"mi,mdss-dsi-switch-page4-command",
-	"mi,mdss-dsi-dc-read-command",
-	"mi,mdss-dsi-dc-read-d2-command",
-	"mi,mdss-dsi-dc-read-d4-command",
-	"mi,mdss-dsi-aod-to-dc-on-command",
-	"mi,mdss-dsi-dynamic-elvss-on-command",
-	"mi,mdss-dsi-dynamic-elvss-off-command",
-	"mi,mdss-dsi-update-gamma-pre-read-command",
-	"mi,mdss-dsi-update-gamma-read-1st-pre-command",
-	"mi,mdss-dsi-update-gamma-read-2nd-pre-command",
-	"mi,mdss-dsi-update-gamma-read-3rd-pre-command",
-	"mi,mdss-dsi-update-gamma-read-4th-pre-command",
-	"mi,mdss-dsi-update-gamma-read-5th-pre-command",
-	"mi,mdss-dsi-update-gamma-read-6th-pre-command",
-	"mi,mdss-dsi-update-gamma-read-b7-command",
-	"mi,mdss-dsi-greenish-gamma-set-command",
-	"mi,mdss-dsi-black-setting-command",
-	"mi,mdss-dsi-read-lockdown-info-command",
-	"qcom,mdss-dsi-dispparam-pen-120hz-command",
-	"qcom,mdss-dsi-dispparam-pen-60hz-command",
-	"qcom,mdss-dsi-dispparam-pen-30hz-command",
-	"mi,mdss-dsi-disable-insert-black-command",
-	"mi,mdss-dsi-insert-black-screen-command",
-	"mi,mdss-dsi-round-on-command",
-	"mi,mdss-dsi-round-off-command",
-	"mi,mdss-dsi-dim-fp-dbv-max-in-hbm-command",
-	"mi,mdss-dsi-dim-fp-dbv-max-in-normal-command",
-	/* xiaomi add end */
 };
 
 const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
@@ -2232,121 +2315,72 @@ const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
 	"qcom,cmd-to-video-mode-post-switch-commands-state",
 	"qcom,video-to-cmd-mode-switch-commands-state",
 	"qcom,video-to-cmd-mode-post-switch-commands-state",
-	"qcom,mdss-dsi-panel-status-offset-command-state",
 	"qcom,mdss-dsi-panel-status-command-state",
 	"qcom,mdss-dsi-lp1-command-state",
 	"qcom,mdss-dsi-lp2-command-state",
 	"qcom,mdss-dsi-nolp-command-state",
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	"qcom,mdss-dsi-doze-hbm-command-state",
+	"qcom,mdss-dsi-doze-lbm-command-state",
+#endif
 	"PPS not parsed from DTSI, generated dynamically",
 	"ROI not parsed from DTSI, generated dynamically",
 	"qcom,mdss-dsi-timing-switch-command-state",
 	"qcom,mdss-dsi-post-mode-switch-on-command-state",
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	"qcom,mdss-dsi-dispparam-warm-command-state",
+	"qcom,mdss-dsi-dispparam-default-command-state",
+	"qcom,mdss-dsi-dispparam-cold-command-state",
+	"qcom,mdss-dsi-dispparam-papermode-command-state",
+	"qcom,mdss-dsi-dispparam-papermode1-command-state",
+	"qcom,mdss-dsi-dispparam-papermode2-command-state",
+	"qcom,mdss-dsi-dispparam-papermode3-command-state",
+	"qcom,mdss-dsi-dispparam-papermode4-command-state",
+	"qcom,mdss-dsi-dispparam-papermode5-command-state",
+	"qcom,mdss-dsi-dispparam-papermode6-command-state",
+	"qcom,mdss-dsi-dispparam-papermode7-command-state",
+	"qcom,mdss-dsi-dispparam-normal1-command-state",
+	"qcom,mdss-dsi-dispparam-normal2-command-state",
+	"qcom,mdss-dsi-dispparam-srgb-command-state",
+	"qcom,mdss-dsi-dispparam-ceon-command-state",
+	"qcom,mdss-dsi-dispparam-ceoff-command-state",
+	"qcom,mdss-dsi-dispparam-cabcuion-command-state",
+	"qcom,mdss-dsi-dispparam-cabcstillon-command-state",
+	"qcom,mdss-dsi-dispparam-cabcmovieon-command-state",
+	"qcom,mdss-dsi-dispparam-cabcoff-command-state",
+	"qcom,mdss-dsi-dispparam-skince-cabcuion-command-state",
+	"qcom,mdss-dsi-dispparam-skince-cabcstillon-command-state",
+	"qcom,mdss-dsi-dispparam-skince-cabcmovieon-command-state",
+	"qcom,mdss-dsi-dispparam-skince-cabcoff-command-state",
+	"qcom,mdss-dsi-dispparam-dimmingon-command-state",
+	"qcom,mdss-dsi-dispparam-dimmingoff-command-state",
+	"qcom,mdss-dsi-dispparam-acl-off-command-state",
+	"qcom,mdss-dsi-dispparam-acl-l1-command-state",
+	"qcom,mdss-dsi-dispparam-acl-l2-command-state",
+	"qcom,mdss-dsi-dispparam-acl-l3-command-state",
+	"qcom,mdss-dsi-dispparam-hbm-on-command-state",
+	"qcom,mdss-dsi-dispparam-hbm-off-command-state",
+	"qcom,mdss-dsi-dispparam-hbm-fod-on-command-state",
+	"qcom,mdss-dsi-dispparam-hbm-fod-off-command-state",
+	"qcom,mdss-dsi-dispparam-hbm-fod2norm-command-state",
+	"qcom,mdss-dsi-displayoff-command-state",
+	"qcom,mdss-dsi-displayon-command-state",
+	"qcom,mdss-dsi-dispparam-xy-coordinate-command-state",
+	"qcom,mdss-dsi-read-brightness-command-state",
+	"qcom,mdss-dsi-dispparam-max-luminance-command-state",
+	"qcom,mdss-dsi-dispparam-max-luminance-valid-command-state",
+	"qcom,mdss-dsi-dispparam-crc-srgb-on-command-state",
+	"qcom,mdss-dsi-dispparam-crc-dcip3-on-command-state",
+	"qcom,mdss-dsi-dispparam-crc-off-command-state",
+	"qcom,mdss-dsi-read-panel-id-command-state",
+	"qcom,mdss-dsi-dispparam-flash-test-on-command-state",
+	"qcom,mdss-dsi-dispparam-flash-test-off-command-state",
+#endif
 	"qcom,mdss-dsi-qsync-on-commands-state",
 	"qcom,mdss-dsi-qsync-off-commands-state",
-	/* xiaomi add start */
-	"mi,mdss-dsi-ceon-command-state",
-	"mi,mdss-dsi-ceoff-command-state",
-	"mi,mdss-dsi-cabcuion-command-state",
-	"mi,mdss-dsi-cabcstillon-command-state",
-	"mi,mdss-dsi-cabcmovieon-command-state",
-	"mi,mdss-dsi-cabcoff-command-state",
-	"mi,mdss-dsi-skince-cabcuion-command-state",
-	"mi,mdss-dsi-skince-cabcstillon-command-state",
-	"mi,mdss-dsi-skince-cabcmovieon-command-state",
-	"mi,mdss-dsi-skince-cabcoff-command-state",
-	"mi,mdss-dsi-dimmingon-command-state",
-	"mi,mdss-dsi-dimmingoff-command-state",
-	"mi,mdss-dsi-acl-off-command-state",
-	"mi,mdss-dsi-acl-l1-command-state",
-	"mi,mdss-dsi-acl-l2-command-state",
-	"mi,mdss-dsi-acl-l3-command-state",
-	"mi,mdss-dsi-lcd-hbm-l1-on-command-state",
-	"mi,mdss-dsi-lcd-hbm-l2-on-command-state",
-	"mi,mdss-dsi-lcd-hbm-l3-on-command-state",
-	"mi,mdss-dsi-lcd-hbm-off-command-state",
-	"mi,mdss-dsi-hbm-on-command-state",
-	"mi,mdss-dsi-hbm-off-command-state",
-	"mi,mdss-dsi-hbm-fod-on-command-state",
-	"mi,mdss-dsi-hbm-fod-off-command-state",
-	"mi,mdss-dsi-fod-lhbm-white-1000nit-command-state",
-	"mi,mdss-dsi-fod-lhbm-white-110nit-command-state",
-	"mi,mdss-dsi-fod-lhbm-green-500nit-command-state",
-	"mi,mdss-dsi-fod-lhbm-off-command-state",
-	"mi,mdss-dsi-fod-lhbm-green-500nit-read-pre-command-state",
-	"mi,mdss-dsi-fod-lhbm-green-500nit-read-command-state",
-	"mi,mdss-dsi-fod-lhbm-white-1000nit-giroff-read-pre-command-state",
-	"mi,mdss-dsi-fod-lhbm-white-1000nit-giron-read-pre-command-state",
-	"mi,mdss-dsi-fod-lhbm-white-110nit-giroff-read-pre-command-state",
-	"mi,mdss-dsi-fod-lhbm-white-110nit-giron-read-pre-command-state",
-	"mi,mdss-dsi-fod-lhbm-white-110nit-giron-read-pre-command-state",
-	"mi,mdss-dsi-fod-lhbm-white-110nit-read-offest-command-state",
-	"mi,mdss-dsi-fod-lhbm-white-read-B2-command-state",
-	"mi,mdss-dsi-fod-lhbm-white-read-B5-command-state",
-	"mi,mdss-dsi-fod-lhbm-white-read-B8-command-state",
-	"mi,mdss-dsi-hbm-hdr-on-command-state",
-	"mi,mdss-dsi-hbm-hdr-off-command-state",
-	"mi,mdss-dsi-hbm-fod2norm-command-state",
-	"mi,mdss-dsi-normal1-command-state",
-	"mi,mdss-dsi-crc-dcip3-command-state",
-	"mi,mdss-dsi-srgb-command-state",
-	"mi,mdss-dsi-doze-hbm-command-state",
-	"mi,mdss-dsi-doze-lbm-command-state",
-	"mi,mdss-dsi-crc-off-command-state",
-	"mi,mdss-dsi-elvss-dimming-off-command-state",
-	"mi,mdss-dsi-flat-on-command-state",
-	"mi,mdss-dsi-flat-off-command-state",
-	"mi,mdss-dsi-gir-on-command-state",
-	"mi,mdss-dsi-gir-off-command-state",
-	"mi,mdss-dsi-gir-read-reg-pre-command-state",
-	"mi,mdss-dsi-gir-off-read-reg-pre-command-state",
-	"mi,mdss-dsi-gir-read-reg-command-state",
-	"mi,mdss-dsi-timing-switch-gir-on-command-state",
-	"mi,mdss-dsi-level2-key-enable-command-state",
-	"mi,mdss-dsi-gamma-otp-read-c8-command-state",
-	"mi,mdss-dsi-gamma-otp-read-c9-command-state",
-	"mi,mdss-dsi-gamma-otp-read-b3-pre-command-state",
-	"mi,mdss-dsi-gamma-otp-read-b3-command-state",
-	"mi,mdss-dsi-level2-key-disable-command-state",
-	"mi,mdss-dsi-gamma-flash-read-pre-command-state",
-	"mi,mdss-dsi-gamma-read-fb-command-state",
-	"mi,mdss-dsi-white-point-read-command-state",
-	"mi,mdss-dsi-elvss-dimming-offset-command-state",
-	"mi,mdss-dsi-elvss-dimming-read-command-state",
-	"mi,mdss-dsi-dc-on-command-state",
-	"mi,mdss-dsi-dc-off-command-state",
-	"mi,mdss-dsi-vi-setting-low-command-state",
-	"mi,mdss-dsi-vi-setting-high-command-state",
-	"mi,mdss-dsi-switch-page4-command-state",
-	"mi,mdss-dsi-dc-read-command-state",
-	"mi,mdss-dsi-dc-read-d2-command-state",
-	"mi,mdss-dsi-dc-read-d4-command-state",
-	"mi,mdss-dsi-aod-to-dc-on-command-state",
-	"mi,mdss-dsi-dynamic-elvss-on-command-state",
-	"mi,mdss-dsi-dynamic-elvss-off-command-state",
-	"mi,mdss-dsi-update-gamma-pre-read-command-state",
-	"mi,mdss-dsi-update-gamma-read-1st-pre-command-state",
-	"mi,mdss-dsi-update-gamma-read-2nd-pre-command-state",
-	"mi,mdss-dsi-update-gamma-read-3rd-pre-command-state",
-	"mi,mdss-dsi-update-gamma-read-4th-pre-command-state",
-	"mi,mdss-dsi-update-gamma-read-5th-pre-command-state",
-	"mi,mdss-dsi-update-gamma-read-6th-pre-command-state",
-	"mi,mdss-dsi-update-gamma-read-b7-command-state",
-	"mi,mdss-dsi-greenish-gamma-set-command-state",
-	"mi,mdss-dsi-black-setting-command-state",
-	"mi,mdss-dsi-read-lockdown-info-command-state",
-	"qcom,mdss-dsi-dispparam-pen-120hz-command-state",
-	"qcom,mdss-dsi-dispparam-pen-60hz-command-state",
-	"qcom,mdss-dsi-dispparam-pen-30hz-command-state",
-	"mi,mdss-dsi-disable-insert-black-command-state",
-	"mi,mdss-dsi-insert-black-screen-command-state",
-	"mi,mdss-dsi-round-on-command-state",
-	"mi,mdss-dsi-round-off-command-state",
-	"mi,mdss-dsi-dim-fp-dbv-max-in-hbm-command-state",
-	"mi,mdss-dsi-dim-fp-dbv-max-in-normal-command-state",
-	/* xiaomi add end */
 };
 
-int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt)
+static int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt)
 {
 	const u32 cmd_set_min_size = 7;
 	u32 count = 0;
@@ -2370,7 +2404,7 @@ int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt)
 	return 0;
 }
 
-int dsi_panel_create_cmd_packets(const char *data,
+static int dsi_panel_create_cmd_packets(const char *data,
 					u32 length,
 					u32 count,
 					struct dsi_cmd_desc *cmd)
@@ -2415,7 +2449,7 @@ error_free_payloads:
 	return rc;
 }
 
-void dsi_panel_destroy_cmd_packets(struct dsi_panel_cmd_set *set)
+static void dsi_panel_destroy_cmd_packets(struct dsi_panel_cmd_set *set)
 {
 	u32 i = 0;
 	struct dsi_cmd_desc *cmd;
@@ -2426,12 +2460,12 @@ void dsi_panel_destroy_cmd_packets(struct dsi_panel_cmd_set *set)
 	}
 }
 
-void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set)
+static void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set)
 {
 	kfree(set->cmds);
 }
 
-int dsi_panel_alloc_cmd_packets(struct dsi_panel_cmd_set *cmd,
+static int dsi_panel_alloc_cmd_packets(struct dsi_panel_cmd_set *cmd,
 					u32 packet_count)
 {
 	u32 size;
@@ -2553,20 +2587,12 @@ static int dsi_panel_parse_reset_sequence(struct dsi_panel *panel)
 	u32 count = 0;
 	u32 size = 0;
 	u32 *arr_32 = NULL;
-	u32 powerdown_delay = 0;
 	const u32 *arr;
 	struct dsi_parser_utils *utils = &panel->utils;
 	struct dsi_reset_seq *seq;
 
 	if (panel->host_config.ext_bridge_mode)
 		return 0;
-
-	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-reset-powerdown-delay",
-							&powerdown_delay);
-	if (rc)
-		DSI_DEBUG("[%s] cannot read reset-powerdown-delay\n", panel->name);
-
-	panel->reset_config.reset_powerdown_delay = powerdown_delay;
 
 	arr = utils->get_property(utils->data,
 			"qcom,mdss-dsi-reset-sequence", &length);
@@ -2648,6 +2674,9 @@ static int dsi_panel_parse_misc_features(struct dsi_panel *panel)
 
 	panel->lp11_init = utils->read_bool(utils->data,
 			"qcom,mdss-dsi-lp11-init");
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	pr_info("%s: lp11_init = %d\n", __func__, panel->lp11_init);
+#endif
 
 	panel->reset_gpio_always_on = utils->read_bool(utils->data,
 			"qcom,platform-reset-gpio-always-on");
@@ -2749,10 +2778,6 @@ static int dsi_panel_parse_gpios(struct dsi_panel *panel)
 		goto error;
 	}
 
-	panel->reset_config.tp_reset_gpio = utils->get_named_gpio(utils->data,
-						"qcom,platform-tp-reset-gpio",
-						0);
-
 	panel->reset_config.disp_en_gpio = utils->get_named_gpio(utils->data,
 						"qcom,5v-boost-gpio",
 						0);
@@ -2833,68 +2858,6 @@ error:
 	return rc;
 }
 
-static int dsi_panel_parse_fod_dim_lut(struct dsi_panel *panel,
-		struct dsi_parser_utils *utils)
-{
-	struct brightness_alpha_pair *lut;
-	u32 *array;
-	int count;
-	int len;
-	int rc;
-	int i;
-
-	len = utils->count_u32_elems(utils->data, "mi,mdss-dsi-dimlayer-brightness-alpha-lut");
-	if (len <= 0 || len % BRIGHTNESS_ALPHA_PAIR_LEN) {
-		pr_err("[%s] invalid number of elements, rc=%d\n",
-				panel->name, rc);
-		rc = -EINVAL;
-		goto count_fail;
-	}
-
-	array = kcalloc(len, sizeof(u32), GFP_KERNEL);
-	if (!array) {
-		pr_err("[%s] failed to allocate memory, rc=%d\n",
-				panel->name, rc);
-		rc = -ENOMEM;
-		goto alloc_array_fail;
-	}
-
-	rc = utils->read_u32_array(utils->data,
-			"mi,mdss-dsi-dimlayer-brightness-alpha-lut", array, len);
-	if (rc) {
-		pr_err("[%s] failed to allocate memory, rc=%d\n",
-				panel->name, rc);
-		goto read_fail;
-	}
-
-	count = len / BRIGHTNESS_ALPHA_PAIR_LEN;
-	lut = kcalloc(count, sizeof(*lut), GFP_KERNEL);
-	if (!lut) {
-		rc = -ENOMEM;
-		goto alloc_lut_fail;
-	}
-
-	for (i = 0; i < count; i++) {
-		struct brightness_alpha_pair *pair = &lut[i];
-		pair->brightness = array[i * BRIGHTNESS_ALPHA_PAIR_LEN + 0];
-		pair->alpha = array[i * BRIGHTNESS_ALPHA_PAIR_LEN + 1];
-	}
-
-	panel->fod_dim_lut = lut;
-	panel->fod_dim_lut_count = count;
-
-alloc_lut_fail:
-read_fail:
-	kfree(array);
-alloc_array_fail:
-count_fail:
-	if (rc) {
-		panel->fod_dim_lut = NULL;
-		panel->fod_dim_lut_count = 0;
-	}
-	return rc;
-}
-
 static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 {
 	int rc = 0;
@@ -2940,6 +2903,20 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 	panel->bl_config.bl_scale = MAX_BL_SCALE_LEVEL;
 	panel->bl_config.bl_scale_sv = MAX_SV_BL_SCALE_LEVEL;
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	panel->bl_config.dcs_type_ss = utils->read_bool(utils->data,
+						"qcom,mdss-dsi-bl-dcs-type-ss");
+
+	rc = of_property_read_u32(utils->data, "qcom,bl-update-delay", &val);
+	if (rc) {
+		DSI_DEBUG("[%s] bl-update-delay unspecified, defaulting to zero\n",
+			 panel->name);
+		panel->bl_config.bl_update_delay = 0;
+	} else {
+		panel->bl_config.bl_update_delay = val;
+	}
+#endif
+
 	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-bl-min-level", &val);
 	if (rc) {
 		DSI_DEBUG("[%s] bl-min-level unspecified, defaulting to zero\n",
@@ -2958,6 +2935,23 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 		panel->bl_config.bl_max_level = val;
 	}
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-bl-typical-level", &val);
+	if (rc) {
+		DSI_DEBUG("[%s] bl-typical-level unspecified, defaulting to bl-min-level\n",
+			 panel->name);
+		panel->bl_config.bl_typical_level = panel->bl_config.bl_min_level;
+	} else {
+		panel->bl_config.bl_typical_level = val;
+	}
+
+	panel->bl_config.bl_remap_flag = utils->read_bool(utils->data,
+						"qcom,mdss-brightness-remap");
+
+	panel->bl_config.doze_brightness_varible_flag = utils->read_u32(utils->data,
+						"qcom,mdss-doze-brightness-variable", &val);
+#endif
+
 	rc = utils->read_u32(utils->data, "qcom,mdss-brightness-max-level",
 		&val);
 	if (rc) {
@@ -2968,7 +2962,6 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 		panel->bl_config.brightness_max_level = val;
 	}
 
-	/*
 	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-bl-ctrl-dcs-subtype",
 		&val);
 	if (rc) {
@@ -2978,24 +2971,9 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 	} else {
 		panel->bl_config.bl_dcs_subtype = val;
 	}
-	*/
-
-	rc = utils->read_u32(utils->data, "qcom,mdss-brightness-init-level",
-		&val);
-	if (rc) {
-		DSI_DEBUG("[%s] brigheness-init-level unspecified, defaulting to max level\n",
-			 panel->name);
-		panel->bl_config.brightness_init_level = panel->bl_config.brightness_max_level;
-	} else {
-		panel->bl_config.brightness_init_level = val;
-	}
 
 	panel->bl_config.bl_inverted_dbv = utils->read_bool(utils->data,
 		"qcom,mdss-dsi-bl-inverted-dbv");
-
-	rc = dsi_panel_parse_fod_dim_lut(panel, utils);
-	if (rc)
-		pr_err("[%s failed to parse fod dim lut\n", panel->name);
 
 	if (panel->bl_config.type == DSI_BACKLIGHT_PWM) {
 		rc = dsi_panel_parse_bl_pwm_config(panel);
@@ -3754,12 +3732,6 @@ int dsi_panel_parse_esd_reg_read_configs(struct dsi_panel *panel)
 	if (!esd_config)
 		return -EINVAL;
 
-	dsi_panel_parse_cmd_sets_sub(&esd_config->offset_cmd,
-				DSI_CMD_SET_PANEL_STATUS_OFFSET, utils);
-	if (!esd_config->offset_cmd.count) {
-		pr_err("no panel status offset command\n");
-	}
-
 	dsi_panel_parse_cmd_sets_sub(&esd_config->status_cmd,
 				DSI_CMD_SET_PANEL_STATUS, utils);
 	if (!esd_config->status_cmd.count) {
@@ -3873,10 +3845,25 @@ static int dsi_panel_parse_esd_config(struct dsi_panel *panel)
 	esd_config = &panel->esd_config;
 	esd_config->status_mode = ESD_MODE_MAX;
 
-	/* esd check using gpio irq method has high priority */
-	rc = dsi_panel_parse_esd_gpio_config(panel);
-	if (rc)
-		DSI_DEBUG("Failed to get mi,esd-err-irq-gpio config\n");
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	/* esd-err-flag method will be prefered */
+	esd_config->esd_err_irq_gpio = of_get_named_gpio_flags(
+			panel->panel_of_node,
+			"qcom,esd-err-irq-gpio",
+			0,
+			(enum of_gpio_flags *)&(esd_config->esd_err_irq_flags));
+	if (gpio_is_valid(esd_config->esd_err_irq_gpio)) {
+		esd_config->esd_err_irq = gpio_to_irq(esd_config->esd_err_irq_gpio);
+		rc = gpio_request(esd_config->esd_err_irq_gpio, "esd_err_irq_gpio");
+		if (rc)
+			pr_err("%s: Failed to get esd irq gpio %d (code: %d)",
+				__func__, esd_config->esd_err_irq_gpio, rc);
+		else
+			gpio_direction_input(esd_config->esd_err_irq_gpio);
+
+		return 0;
+	}
+#endif
 
 	esd_config->esd_enabled = utils->read_bool(utils->data,
 		"qcom,esd-check-enabled");
@@ -3953,6 +3940,165 @@ end:
 	utils->node = panel->panel_of_node;
 }
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+#define PANEL_DIMMING_ON_CMD 0xF00
+static void panelon_dimming_enable_delayed_work(struct work_struct *work)
+{
+	struct dsi_panel *panel = container_of(work,
+				struct dsi_panel, cmds_work.work);
+	struct dsi_display *display = NULL;
+	struct mipi_dsi_host *host = panel->host;
+
+	if (host)
+		display = container_of(host, struct dsi_display, host);
+
+	if (display) {
+		mutex_lock(&display->display_lock);
+		panel_disp_param_send_lock(panel, PANEL_DIMMING_ON_CMD);
+		mutex_unlock(&display->display_lock);
+	}
+}
+
+#define XY_COORDINATE_NUM    2
+#define MAX_LUMINANCE_NUM    2
+#define MAX_LUMINANCE_VALID_NUM    2
+static int dsi_panel_parse_mi_config(struct dsi_panel *panel,
+				     struct device_node *of_node)
+{
+	bool dispparam_enabled = 0;
+	int rc = 0;
+	int i;
+	u32 xy_coordinate[XY_COORDINATE_NUM] = {0};
+	u32 max_luminance[MAX_LUMINANCE_NUM] = {0};
+	u32 max_luminance_valid[MAX_LUMINANCE_VALID_NUM] = {0};
+	u32 panel_bl_info[PANEL_BL_INFO_NUM] = {0};  /* Bl table min value, typical bl, min bl, max bl(nit) */
+
+	if (panel == NULL)
+		return -EINVAL;
+
+	dispparam_enabled = of_property_read_bool(of_node,
+							"qcom,dispparam-enabled");
+	if (dispparam_enabled){
+		pr_info("[LCD]%s:%d Dispparam enabled.\n", __func__, __LINE__);
+		panel->dispparam_enabled = true;
+	} else {
+		pr_info("[LCD]%s:%d Dispparam disabled.\n", __func__, __LINE__);
+		panel->dispparam_enabled = false;
+	}
+
+	rc = of_property_read_u32_array(of_node,
+		"qcom,mdss-dsi-panel-xy-coordinate",
+		xy_coordinate, XY_COORDINATE_NUM);
+
+	if (rc) {
+		pr_info("%s:%d, Unable to read panel xy coordinate\n",
+		       __func__, __LINE__);
+		panel->xy_coordinate_cmds.enabled = false;
+	} else {
+		panel->xy_coordinate_cmds.cmds_rlen = xy_coordinate[0];
+		panel->xy_coordinate_cmds.valid_bits = xy_coordinate[1];
+		panel->xy_coordinate_cmds.enabled = true;
+	}
+	pr_info("0x%x 0x%x enabled:%d\n",
+		xy_coordinate[0], xy_coordinate[1], panel->xy_coordinate_cmds.enabled);
+
+	rc = of_property_read_u32_array(of_node,
+		"qcom,mdss-dsi-panel-max-luminance",
+		max_luminance, MAX_LUMINANCE_NUM);
+
+	if (rc) {
+		pr_info("%s:%d, Unable to read panel max luminance\n",
+		       __func__, __LINE__);
+		panel->max_luminance_cmds.enabled = false;
+	} else {
+		panel->max_luminance_cmds.cmds_rlen = max_luminance[0];
+		panel->max_luminance_cmds.valid_bits = max_luminance[1];
+		panel->max_luminance_cmds.enabled = true;
+	}
+	pr_info("0x%x 0x%x enabled:%d\n",
+		max_luminance[0], max_luminance[1], panel->max_luminance_cmds.enabled);
+
+	rc = of_property_read_u32_array(of_node,
+			"qcom,mdss-dsi-panel-max-luminance-valid",
+			max_luminance_valid, MAX_LUMINANCE_VALID_NUM);
+
+	if (rc) {
+		pr_info("%s:%d, Unable to read panel max luminance valid\n",
+		       __func__, __LINE__);
+		panel->max_luminance_valid_cmds.enabled = false;
+	} else {
+		panel->max_luminance_valid_cmds.cmds_rlen = max_luminance_valid[0];
+		panel->max_luminance_valid_cmds.valid_bits = max_luminance_valid[1];
+		panel->max_luminance_valid_cmds.enabled = true;
+	}
+	rc = of_property_read_u32_array(of_node,
+		"qcom,mdss-dsi-panel-bl-info",
+		panel_bl_info, PANEL_BL_INFO_NUM);
+	if (rc) {
+		pr_info("%s:%d, Unable to read panel bl info\n",
+			   __func__, __LINE__);
+		panel->panel_bl_info[0] = 0;
+	} else {
+		for (i = 0; i < PANEL_BL_INFO_NUM; i++) {
+			panel->panel_bl_info[i] = panel_bl_info[i];
+		}
+	}
+
+	panel->onoff_mode_enabled = of_property_read_bool(of_node,
+		"qcom,disp-panel-offon-mode-enabled");
+
+	panel->disable_cabc = of_property_read_bool(of_node,
+		"qcom,disp-paneloff-disablecabc-enabled");
+
+	rc = of_property_read_u32(of_node,
+		"qcom,mdss-panel-on-dimming-delay", &panel->panel_on_dimming_delay);
+	if (rc) {
+		panel->panel_on_dimming_delay = 0;
+		pr_info("Panel on dimming delay disabled\n");
+	} else {
+		pr_info("Panel on dimming delay %d ms\n", panel->panel_on_dimming_delay);
+	}
+
+	rc = of_property_read_u32(of_node,
+			"qcom,disp-doze-backlight-threshold", &panel->doze_backlight_threshold);
+	if (rc) {
+		panel->doze_backlight_threshold = DOZE_MIN_BRIGHTNESS_LEVEL;
+		pr_info("default doze backlight threshold is %d\n", DOZE_MIN_BRIGHTNESS_LEVEL);
+	} else {
+		pr_info("doze backlight threshold %d \n", panel->doze_backlight_threshold);
+	}
+
+	rc = of_property_read_u32(of_node,
+			"qcom,mdss-dsi-panel-dc-threshold", &panel->dc_threshold);
+	if (rc) {
+		panel->dc_threshold = 320;
+		pr_info("default dc backlight threshold is %d\n", panel->dc_threshold);
+	} else {
+		pr_info("dc backlight threshold %d \n", panel->dc_threshold);
+	}
+
+	INIT_DELAYED_WORK(&panel->cmds_work, panelon_dimming_enable_delayed_work);
+
+	panel->dsi_panel_off_mode = false;
+	panel->fod_hbm_enabled = false;
+	panel->in_aod = false;
+	panel->skip_dimmingon = STATE_NONE;
+
+	panel->panel_active = 0;
+	panel->kickoff_count = 0;
+	panel->bl_duration = 0;
+	panel->bl_level_integral = 0;
+	panel->bl_highlevel_duration = 0;
+	panel->bl_lowlevel_duration = 0;
+	panel->hbm_duration = 0;
+	panel->hbm_times = 0;
+	panel->panel_dead = 0;
+	panel->dc_enable = false;
+
+	return rc;
+}
+#endif
+
 struct dsi_panel *dsi_panel_get(struct device *parent,
 				struct device_node *of_node,
 				struct device_node *parser_node,
@@ -3968,8 +4114,20 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 	if (!panel)
 		return ERR_PTR(-ENOMEM);
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	rc = dsi_panel_parse_mi_config(panel, of_node);
+	if (rc)
+		DSI_ERR("failed to parse mi config, rc=%d\n", rc);
+#endif
+
 	panel->panel_of_node = of_node;
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	panel->hist_bl_offset = 0;
+#endif
 	panel->parent = parent;
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	g_panel = panel;
+#endif
 	panel->type = type;
 
 	dsi_panel_update_util(panel, parser_node);
@@ -3979,6 +4137,12 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 				"qcom,mdss-dsi-panel-name", NULL);
 	if (!panel->name)
 		panel->name = DSI_PANEL_DEFAULT_LABEL;
+
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	panel->on_cmds_tuning = of_property_read_bool(of_node,
+				"qcom,mdss-dsi-on-command-tuning");
+	pr_info("[LCD]%s: on_cmds_tuning = %d.\n", __func__, panel->on_cmds_tuning);
+#endif
 
 	/*
 	 * Set panel type to LCD as default.
@@ -4060,10 +4224,9 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 	if (rc)
 		DSI_DEBUG("failed to parse esd config, rc=%d\n", rc);
 
-	rc = dsi_panel_parse_mi_config(panel, of_node);
-	if (rc)
-		DSI_DEBUG("failed to parse mi config, rc=%d\n", rc);
-
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	panel->tddi_doubleclick_flag = false;
+#endif
 	panel->power_mode = SDE_MODE_DPMS_OFF;
 	drm_panel_init(&panel->drm_panel);
 	panel->drm_panel.dev = &panel->mipi_device.dev;
@@ -4088,11 +4251,187 @@ void dsi_panel_put(struct dsi_panel *panel)
 	/* free resources allocated for ESD check */
 	dsi_panel_esd_config_deinit(&panel->esd_config);
 
-	wakeup_source_remove(panel->mi_cfg.aod_wakelock);
-	wakeup_source_destroy(panel->mi_cfg.aod_wakelock);
-
 	kfree(panel);
 }
+
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+static int dsi_display_write_panel(struct dsi_panel *panel,
+				struct dsi_panel_cmd_set *cmd_sets)
+{
+	int rc = 0, i = 0;
+	ssize_t len;
+	struct dsi_cmd_desc *cmds;
+	u32 count;
+	enum dsi_cmd_set_state state;
+	struct dsi_display_mode *mode;
+	const struct mipi_dsi_host_ops *ops = panel->host->ops;
+
+	if (!panel || !panel->cur_mode)
+		return -EINVAL;
+
+	mode = panel->cur_mode;
+
+	cmds = cmd_sets->cmds;
+	count = cmd_sets->count;
+	state = cmd_sets->state;
+
+	if (count == 0) {
+		DSI_DEBUG("[%s] No commands to be sent for state\n",
+			 panel->name);
+		goto error;
+	}
+
+	for (i = 0; i < count; i++) {
+		if (state == DSI_CMD_SET_STATE_LP)
+			cmds->msg.flags |= MIPI_DSI_MSG_USE_LPM;
+
+		if (cmds->last_command)
+			cmds->msg.flags |= MIPI_DSI_MSG_LASTCOMMAND;
+
+		len = ops->transfer(panel->host, &cmds->msg);//dsi_host_transfer,
+		if (len < 0) {
+			rc = len;
+			pr_err("failed to set cmds, rc=%d\n", rc);
+			goto error;
+		}
+		if (cmds->post_wait_ms)
+			usleep_range(cmds->post_wait_ms*1000,
+					((cmds->post_wait_ms*1000)+10));
+		cmds++;
+	}
+error:
+	return rc;
+}
+
+ssize_t mipi_reg_write(char *buf, size_t count)
+{
+	struct dsi_panel *panel = g_panel;
+	struct dsi_panel_cmd_set cmd_sets = {0};
+	int retval = 0, dlen = 0;
+	u32 packet_count = 0;
+	char *input = NULL, *data = NULL;
+	char pbuf[3] = {0};
+	u32 tmp_data = 0;
+	int i = 0;
+
+	mutex_lock(&panel->panel_lock);
+
+	if (!panel || !panel->panel_initialized) {
+		pr_err("[LCD] panel not ready!\n");
+		retval = -EAGAIN;
+		goto exit_unlock;
+	}
+
+	input = buf;
+	memcpy(pbuf, input, 2);
+	pbuf[2] = '\0';
+	retval = kstrtou32(pbuf, 10, &tmp_data);
+	if (retval)
+		goto exit_unlock;
+	read_reg.enabled = !!tmp_data;
+	input = input + 3;
+	memcpy(pbuf, input, 2);
+	pbuf[2] = '\0';
+	retval = kstrtou32(pbuf, 10, &tmp_data);
+	if (retval)
+		goto exit_unlock;
+	if (read_reg.enabled && !tmp_data) {
+		retval = -EINVAL;
+		goto exit_unlock;
+	}
+	read_reg.cmds_rlen = tmp_data;
+	input = input + 3;
+
+	data = kzalloc(count - 6, GFP_KERNEL);
+	if (!data) {
+		retval = -ENOMEM;
+		goto exit_unlock;
+	}
+	data[count-6-1] = '\0';
+	dlen = string_merge_into_buf(input, count - 6, data);
+	if (dlen <= 0)
+		goto exit_free1;
+
+	retval = dsi_panel_get_cmd_pkt_count(data, dlen, &packet_count);
+	if (!packet_count) {
+		pr_err("%s: get pkt count failed!\n", __func__);
+		goto exit_free1;
+	}
+
+	retval = dsi_panel_alloc_cmd_packets(&cmd_sets, packet_count);
+	if (retval) {
+		pr_err("%s: failed to allocate cmd packets, ret=%d\n", __func__, retval);
+		goto exit_free1;
+	}
+
+	retval = dsi_panel_create_cmd_packets(data, dlen, packet_count,
+						  cmd_sets.cmds);
+	if (retval) {
+		pr_err("%s: failed to create cmd packets, ret=%d\n", __func__, retval);
+		goto exit_free2;
+	}
+
+	if (read_reg.enabled) {
+		read_reg.read_cmd = cmd_sets;
+		retval = dsi_display_read_panel(panel, &read_reg);
+		if (retval <= 0) {
+			pr_err("%s: [%s]failed to read cmds, rc=%d\n", __func__, panel->name, retval);
+			goto exit_free3;
+		}
+	} else {
+		read_reg.read_cmd = cmd_sets;
+		retval = dsi_display_write_panel(panel, &cmd_sets);
+		if (retval) {
+			pr_err("%s: [%s] failed to send cmds, rc=%d\n", __func__, panel->name, retval);
+			goto exit_free3;
+		}
+	}
+
+	DSI_DEBUG("[%s]: mipi_procfs_write done!\n", panel->name);
+	retval = count;
+
+exit_free3:
+	for (i = packet_count - 1; i >= 0; i--) {
+		kfree(cmd_sets.cmds[i].msg.tx_buf);
+	}
+exit_free2:
+	kfree(cmd_sets.cmds);
+	cmd_sets.cmds = NULL;
+exit_free1:
+	kfree(data);
+exit_unlock:
+	mutex_unlock(&panel->panel_lock);
+	return retval;
+}
+
+ssize_t mipi_reg_read(char *buf)
+{
+	struct dsi_panel *panel = g_panel;
+	int i = 0;
+	ssize_t count = 0;
+
+	mutex_lock(&panel->panel_lock);
+	if (!panel) {
+		mutex_unlock(&panel->panel_lock);
+		return -EAGAIN;
+	}
+
+	if (read_reg.enabled) {
+		for (i = 0; i < read_reg.cmds_rlen; i++) {
+			if (i == read_reg.cmds_rlen - 1) {
+				count += snprintf(buf + count, PAGE_SIZE - count, "0x%02x\n",
+				     read_reg.rbuf[i]);
+			} else {
+				count += snprintf(buf + count, PAGE_SIZE - count, "0x%02x ",
+				     read_reg.rbuf[i]);
+			}
+		}
+	}
+	mutex_unlock(&panel->panel_lock);
+
+	return count;
+}
+#endif
 
 int dsi_panel_drv_init(struct dsi_panel *panel,
 		       struct mipi_dsi_host *host)
@@ -4600,6 +4939,12 @@ int dsi_panel_pre_prepare(struct dsi_panel *panel)
 
 	mutex_lock(&panel->panel_lock);
 
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
+	/* If LP11_INIT is set, panel will be powered up during prepare() */
+	if (panel->lp11_init)
+		goto error;
+#endif
+
 	rc = dsi_panel_power_on(panel);
 	if (rc) {
 		DSI_ERR("[%s] panel power on failed, rc=%d\n", panel->name, rc);
@@ -4616,8 +4961,6 @@ int dsi_panel_update_pps(struct dsi_panel *panel)
 	int rc = 0;
 	struct dsi_panel_cmd_set *set = NULL;
 	struct dsi_display_mode_priv_info *priv_info = NULL;
-	struct dsi_parser_utils *utils = &panel->utils;
-	int panel_cnt = 0;
 
 	if (!panel || !panel->cur_mode) {
 		DSI_ERR("invalid params\n");
@@ -4629,10 +4972,6 @@ int dsi_panel_update_pps(struct dsi_panel *panel)
 	priv_info = panel->cur_mode->priv_info;
 
 	set = &priv_info->cmd_sets[DSI_CMD_SET_PPS];
-	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-panel-count",
-							&panel_cnt);
-	if (!rc && panel_cnt == 2)
-		priv_info->dsc.pic_width >>= 1;
 
 	dsi_dsc_create_pps_buf_cmd(&priv_info->dsc, panel->dsc_pps_cmd, 0);
 	rc = dsi_panel_create_cmd_packets(panel->dsc_pps_cmd,
@@ -4657,15 +4996,14 @@ error:
 int dsi_panel_set_lp1(struct dsi_panel *panel)
 {
 	int rc = 0;
-	struct dsi_panel_mi_cfg *mi_cfg;
-
-	mi_cfg = &panel->mi_cfg;
-	mi_cfg->hbm_enabled = false;
 
 	if (!panel) {
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	pr_info("%s\n", __func__);
+#endif
 
 	mutex_lock(&panel->panel_lock);
 	if (!panel->panel_initialized)
@@ -4687,12 +5025,6 @@ int dsi_panel_set_lp1(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_LP1 cmd, rc=%d\n",
 		       panel->name, rc);
 exit:
-	//for l3a && j11
-	if (panel->mi_cfg.panel_id == 0x4C334100420200 || panel->mi_cfg.panel_id == 0x4A323200380801)
-		panel->mi_cfg.bl_enable = false;
-	else
-		panel->mi_cfg.bl_enable = true;
-	panel->mi_cfg.bl_wait_frame = false;
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -4700,14 +5032,14 @@ exit:
 int dsi_panel_set_lp2(struct dsi_panel *panel)
 {
 	int rc = 0;
-	struct dsi_panel_mi_cfg *mi_cfg;
 
-	mi_cfg = &panel->mi_cfg;
-	mi_cfg->hbm_enabled = false;
 	if (!panel) {
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	pr_info("%s\n", __func__);
+#endif
 
 	mutex_lock(&panel->panel_lock);
 	if (!panel->panel_initialized)
@@ -4725,26 +5057,18 @@ exit:
 int dsi_panel_set_nolp(struct dsi_panel *panel)
 {
 	int rc = 0;
-	struct dsi_panel_mi_cfg *mi_cfg;
 
 	if (!panel) {
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	pr_info("%s\n", __func__);
+#endif
 
 	mutex_lock(&panel->panel_lock);
-
-	mi_cfg = &panel->mi_cfg;
-
 	if (!panel->panel_initialized)
 		goto exit;
-
-	cancel_delayed_work(&mi_cfg->enter_aod_delayed_work);
-
-	if (mi_cfg->fod_hbm_enabled || (mi_cfg->fod_skip_nolp && mi_cfg->sysfs_fod_unlock_success && !mi_cfg->fod_to_nolp)) {
-		DSI_INFO("fod_hbm_enabled = %d || (mi_cfg->sysfs_fod_unlock_success = %d && mi_cfg->fod_skip_nolp = %d mi_cfg->layer_fod_unlock_success = %d), skip\n", mi_cfg->fod_hbm_enabled, mi_cfg->sysfs_fod_unlock_success, mi_cfg->fod_skip_nolp, mi_cfg->layer_fod_unlock_success);
-		goto exit_skip;
-	}
 
 	/*
 	 * Consider about LP1->LP2->NOLP.
@@ -4759,30 +5083,10 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_NOLP cmd, rc=%d\n",
 		       panel->name, rc);
 
-	mi_cfg->dimming_state = STATE_DIM_RESTORE;
-
-	if (mi_cfg->dc_type == 0 && mi_cfg->dc_enable) {
-		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_AOD_TO_DC_ON);
-		if (rc)
-			DSI_ERR("[%s] failed to send DSI_CMD_SET_MI_AOD_TO_DC_ON cmd, rc=%d\n",
-				panel->name, rc);
-	}
-
-exit_skip:
-	if (mi_cfg->fod_hbm_enabled && mi_cfg->dynamic_elvss_enabled) {
-		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_DYNAMIC_ELVSS_ON);
-		if (rc)
-			DSI_ERR("Failed to send DSI_CMD_SET_MI_DYNAMIC_ELVSS_ON command\n");
-		else
-			DSI_INFO("dynamic elvss on\n");
-	}
-
-	mi_cfg->in_aod = false;
-	mi_cfg->doze_brightness_state = DOZE_TO_NORMAL;
-	mi_cfg->into_aod_pending = false;
-	mi_cfg->layer_fod_unlock_success = false;
-	mi_cfg->sysfs_fod_unlock_success = false;
-	mi_cfg->fod_to_nolp = false;
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	panel->fod_hbm_enabled = false;
+	panel->in_aod = false;
+#endif
 exit:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
@@ -4800,12 +5104,20 @@ int dsi_panel_prepare(struct dsi_panel *panel)
 	mutex_lock(&panel->panel_lock);
 
 	if (panel->lp11_init) {
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
 		rc = dsi_panel_reset(panel);
+		if (rc) {
+			pr_err("[%s] failed to reset panel, rc=%d\n", panel->name, rc);
+			goto error;
+			}
+#else
+		rc = dsi_panel_power_on(panel);
 		if (rc) {
 			DSI_ERR("[%s] panel power on failed, rc=%d\n",
 			       panel->name, rc);
 			goto error;
 		}
+#endif
 	}
 
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_PRE_ON);
@@ -5061,6 +5373,539 @@ int dsi_panel_mode_switch_to_vid(struct dsi_panel *panel)
 	return rc;
 }
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+static void handle_dsi_read_data(struct dsi_panel *panel, struct dsi_read_config *read_config)
+{
+	int i = 0;
+	int param_nb = 0, write_len = 0;
+	u32 read_cnt = 0, bit_valide = 0;
+
+	u8 *pRead_data = panel->panel_read_data;
+	read_cnt = read_config->cmds_rlen;
+	bit_valide = read_config->valid_bits;
+
+	for (i = 0; i < read_cnt; i++) {
+		if ((bit_valide & 0x1) && ((pRead_data + 8) < (panel->panel_read_data + BUF_LEN_MAX))) {
+			write_len = scnprintf(pRead_data, 8, "p%d=%d", param_nb, read_config->rbuf[i]);
+			pRead_data += write_len;
+			param_nb ++;
+		}
+		bit_valide = bit_valide >> 1;
+	}
+	pr_info("read %s from panel\n", panel->panel_read_data);
+
+	return;
+}
+
+static int panel_disp_param_send_lock(struct dsi_panel *panel, int param)
+{
+	int rc = 0;
+	uint32_t temp = 0;
+	int read_val = 0;
+	u32  bl_level = 0;
+	struct drm_device *drm_dev = NULL;
+	struct dsi_display *display = NULL;
+	struct mipi_dsi_host *host = panel->host;
+
+	if (host) {
+		display = container_of(host, struct dsi_display, host);
+		if (!display || !display->drm_dev) {
+			pr_err("[LCD] invalid display/drm_dev\n");
+			return -EINVAL;
+		}
+		drm_dev = display->drm_dev;
+	}
+
+	mutex_lock(&panel->panel_lock);
+
+	if (!panel->panel_initialized) {
+		pr_err("[LCD] panel not ready!\n");
+		mutex_unlock(&panel->panel_lock);
+		return rc;
+	}
+
+	DSI_DEBUG("[LCD] param_type=%d\n", param);
+
+	if (param & 0x1000000) {
+		panel->hist_bl_offset = (param & 0x0FF);
+		if (panel->hist_bl_offset > HIST_BL_OFFSET_LIMIT)
+			panel->hist_bl_offset = HIST_BL_OFFSET_LIMIT;
+
+		if (panel->last_bl_lvl) {
+			bl_level = panel->last_bl_lvl + panel->hist_bl_offset;
+			dsi_panel_backlight_consistency(panel, &bl_level);
+			if  (panel->bl_config.type == DSI_BACKLIGHT_WLED)
+				led_trigger_event(panel->bl_config.wled, bl_level);
+			else if (panel->bl_config.type == DSI_BACKLIGHT_DCS)
+				dsi_panel_update_backlight(panel, bl_level);
+		} else {
+			/* clear bl_offset if backlight's already off */
+			panel->hist_bl_offset = 0;
+		}
+		pr_info("[LCD] last_bl_lvl:%d,offset:%d,bl_level:%d!\n", panel->last_bl_lvl, panel->hist_bl_offset, bl_level);
+		param = 0x1000000;
+	}
+
+	temp = param & 0x0000000F;
+	switch (temp) {
+	case 0x1:
+		pr_info("warm\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_WARM);
+		break;
+	case 0x2:		/*normal*/
+		pr_info("normal\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_DEFAULT);
+		break;
+	case 0x3:		/*cold*/
+		pr_info("cold\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_COLD);
+		break;
+	case 0x5:
+		pr_info("paper mode\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_COLD);
+		break;
+	case 0x6:
+		pr_info("paper mode 1\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_PAPER1);
+		break;
+	case 0x7:
+		pr_info("paper mode 2\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_PAPER2);
+		break;
+	case 0x8:
+		pr_info("paper mode 3\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_PAPER3);
+		break;
+	case 0x9:
+		pr_info("paper mode 4\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_PAPER4);
+		break;
+	case 0xa:
+		pr_info("paper mode 5\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_PAPER5);
+		break;
+	case 0xb:
+		pr_info("paper mode 6\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_PAPER6);
+		break;
+	case 0xc:
+		pr_info("paper mode 7\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_PAPER7);
+		break;
+	default:
+		break;
+	}
+
+	temp = param & 0x000000F0;
+	switch (temp) {
+	case 0x10:		/*ce on default*/
+		pr_info("ceon\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_CEON);
+		break;
+	case 0xF0:		/*ce off*/
+		pr_info("ceoff\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_CEOFF);
+		break;
+	default:
+		break;
+	}
+
+	temp = param & 0x00000F00;
+	switch (temp) {
+	case 0x100:
+		pr_info("cabcuion\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_CABCUION);
+		break;
+	case 0x200:
+		pr_info("cabcstillon\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_CABCSTILLON);
+		break;
+	case 0x300:
+		pr_info("cabcmovieon\n");
+		dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_CABCMOVIEON);
+		break;
+	case 0x400:
+		pr_info("cabcoff\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_CABCOFF);
+		break;
+	case 0x500:
+		pr_info("skince cabcuion\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_SKINCE_CABCUION);
+		break;
+	case 0x600:
+		pr_info("skince cabcstillon\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_SKINCE_CABCSTILLON);
+		break;
+	case 0x700:
+		pr_info("skince cabcmovieon\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_SKINCE_CABCMOVIEON);
+		break;
+	case 0x800:
+		pr_info("skince cabcoff\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_SKINCE_CABCOFF);
+		break;
+	case 0xE00:
+		pr_info("dimming off");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_DIMMINGOFF);
+		break;
+	case PANEL_DIMMING_ON_CMD:
+		pr_info("dimmingon\n");
+		if (panel->skip_dimmingon != STATE_DIM_BLOCK && !panel->in_aod) {
+			if (ktime_after(ktime_get(), panel->fod_hbm_off_time)) {
+				dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_DIMMINGON);
+			} else {
+				pr_info("skip dimmingon due to hbm off\n");
+			}
+		} else {
+			pr_info("skip dimmingon due to hbm on\n");
+		}
+		break;
+	default:
+		break;
+	}
+
+	temp = param & 0x0000F000;
+	switch (temp) {
+	case 0x1000:
+		pr_info("acl level 1\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_ACL_L1);
+		break;
+	case 0x2000:
+		pr_info("acl level 2\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_ACL_L2);
+		break;
+	case 0x3000:
+		pr_info("acl level 3\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_ACL_L3);
+		break;
+	case 0xF000:
+		pr_info("acl off\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_ACL_OFF);
+		break;
+	default:
+		break;
+	}
+
+	temp = param & 0x000F0000;
+	switch (temp) {
+	case 0x10000:
+		pr_info("hbm on\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_ON);
+		drm_dev->hbm_status = 1;
+		break;
+	case 0x20000:
+		pr_info("hbm fod on\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_FOD_ON);
+		panel->skip_dimmingon = STATE_DIM_BLOCK;
+		panel->fod_hbm_enabled = true;
+		drm_dev->hbm_status = 1;
+		break;
+	case 0x30000:
+		pr_info("hbm fod to normal mode\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_FOD2NORM);
+		drm_dev->hbm_status = 1;
+		break;
+	case 0x40000:
+		pr_info("DC on\n");
+		panel->dc_enable = true;
+		break;
+	case 0x50000:
+		pr_info("DC off\n");
+		panel->dc_enable = false;
+		break;
+	case 0xE0000:
+		pr_info("hbm fod off\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_FOD_OFF);
+		panel->skip_dimmingon = STATE_DIM_RESTORE;
+		panel->fod_hbm_enabled = false;
+		panel->fod_hbm_off_time = ktime_add_ms(ktime_get(), 170);
+		drm_dev->hbm_status = 0;
+		break;
+	case 0xF0000:
+		pr_info("hbm off\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_OFF);
+		drm_dev->hbm_status = 0;
+		break;
+	case DISPLAY_OFF_MODE:
+		pr_info("display off mode\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_OFF_MODE);
+		break;
+	case DISPLAY_ON_MODE:
+		pr_info("display on mode\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_ON_MODE);
+		break;
+	default:
+		break;
+	}
+
+	temp = param & 0x00F00000;
+	switch (temp) {
+	case 0x100000:
+		pr_info("normal mode1\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_NORMAL1);
+		break;
+	case 0x300000:
+		pr_info("sRGB\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_SRGB);
+		break;
+	case 0x600000:
+		if (panel->in_aod) {
+			pr_info("doze hbm On\n");
+			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DOZE_HBM);
+		}
+		break;
+	case 0x700000:
+		if (panel->in_aod) {
+			pr_info("doze lbm On\n");
+			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DOZE_LBM);
+		}
+		break;
+	case 0x800000:
+		pr_info("doze Off\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_NOLP);
+		break;
+	case 0xA00000:
+		{
+			if (panel->last_bl_lvl >= 1022) {
+				if (panel->backlight_delta == -1)
+					panel->backlight_delta = -2;
+				else
+					panel->backlight_delta = -1;
+			} else {
+				if (panel->backlight_delta == 1)
+					panel->backlight_delta = 2;
+				else
+					panel->backlight_delta = 1;
+			}
+			pr_info("backlight repeat:%d\n", (panel->last_bl_lvl + panel->backlight_delta));
+			rc = dsi_panel_update_backlight(panel, (panel->last_bl_lvl + panel->backlight_delta));
+		}
+		break;
+	case 0xC00000:
+		pr_info("crc sRGB\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_CRC_SRGB);
+		break;
+	case 0xD00000:
+		pr_info("crc DCI-P3\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_CRC_DCIP3);
+		break;
+	case 0xE00000:
+		pr_info("crc off\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_CRC_OFF);
+		break;
+	default:
+		break;
+	}
+
+	/* DSI Read Command */
+	temp = param & 0xF0000000;
+	switch (temp) {
+	case 0x10000000:
+		pr_info("read panel backlight\n");
+		rc = dsi_display_read_panel(panel, &panel->brightness_cmds);
+		break;
+	case 0x20000000:
+		pr_info("read xy coordinate\n");
+		panel->xy_coordinate_cmds.read_cmd =
+			panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_READ_XY_COORDINATE];
+		rc = dsi_display_read_panel(panel, &panel->xy_coordinate_cmds);
+		if (rc > 0)
+			handle_dsi_read_data(panel, &panel->xy_coordinate_cmds);
+		break;
+	case 0x30000000:
+		pr_info("read max luminance\n");
+		panel->max_luminance_valid_cmds.read_cmd =
+			panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_MAX_LUMINANCE_VALID];
+		rc = dsi_display_read_panel(panel, &panel->max_luminance_valid_cmds);
+		if (rc > 0)
+			handle_dsi_read_data(panel, &panel->max_luminance_valid_cmds);
+		sscanf(panel->panel_read_data, "p0=%d", &read_val);
+		if ((read_val == 0xB1) || panel->panel_bl_info[0] == 308) {
+			panel->max_luminance_cmds.read_cmd =
+				panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_READ_MAX_LUMINANCE];
+			rc = dsi_display_read_panel(panel, &panel->max_luminance_cmds);
+			if (rc > 0) {
+				handle_dsi_read_data(panel, &panel->max_luminance_cmds);
+				set_panel_max_luminance(panel);
+			}
+		} else {
+			/*panel_bl_info[1] is typical max luminance*/
+			max_lum = panel->panel_bl_info[1];
+			rc = -1;
+		}
+		break;
+	case 0x40000000:
+		pr_info("read ss panel backlight type\n");
+		panel->panel_ddic_id_cmds.read_cmd =
+			panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_READ_SS_PANEL_ID];
+		if (panel->panel_ddic_id_cmds.read_cmd.count) {
+			panel->panel_ddic_id_cmds.enabled = true;
+			panel->panel_ddic_id_cmds.cmds_rlen = 1;
+			rc = dsi_display_read_panel(panel, &panel->panel_ddic_id_cmds);
+			if (rc > 0)
+				panel->bl_config.ss_panel_id = panel->panel_ddic_id_cmds.rbuf[0];
+		}
+		break;
+	case 0xe0000000:
+		pr_info("Flashing Test On\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_FLASH_TEST_ON);
+		break;
+	case 0xf0000000:
+		pr_info("Flashing Test Off\n");
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_FLASH_TEST_OFF);
+		break;
+	default:
+		break;
+	}
+
+	mutex_unlock(&panel->panel_lock);
+	return rc;
+}
+
+static char string_to_hex(const char *str)
+{
+	char val_l = 0;
+	char val_h = 0;
+
+	if (str[0] >= '0' && str[0] <= '9')
+		val_h = str[0] - '0';
+	else if (str[0] <= 'f' && str[0] >= 'a')
+		val_h = 10 + str[0] - 'a';
+	else if (str[0] <= 'F' && str[0] >= 'A')
+		val_h = 10 + str[0] - 'A';
+
+	if (str[1] >= '0' && str[1] <= '9')
+		val_l = str[1]-'0';
+	else if (str[1] <= 'f' && str[1] >= 'a')
+		val_l = 10 + str[1] - 'a';
+	else if (str[1] <= 'F' && str[1] >= 'A')
+		val_l = 10 + str[1] - 'A';
+
+	return (val_h << 4) | val_l;
+}
+
+static int string_merge_into_buf(const char *str, int len, char *buf)
+{
+	int buf_size = 0;
+	int i = 0;
+	const char *p = str;
+
+	while (i < len) {
+		if (((p[0] >= '0' && p[0] <= '9') ||
+			(p[0] <= 'f' && p[0] >= 'a') ||
+			(p[0] <= 'F' && p[0] >= 'A'))
+			&& ((i + 1) < len)) {
+			buf[buf_size] = string_to_hex(p);
+			DSI_DEBUG("0x%02x ", buf[buf_size]);
+			buf_size++;
+			i += 2;
+			p += 2;
+		} else {
+			i++;
+			p++;
+		}
+	}
+	return buf_size;
+}
+
+static int parse_to_dcs_cmds(struct dsi_panel_cmd_set *on_cmd_sets)
+{
+	int ret = 0, dlen = 0;
+	u32 packet_count = 0;
+	char *data = NULL, *buf = NULL;
+	struct file *filp = NULL;
+	const char *file_name = "/data/lcd.txt";
+	int file_size = 0;
+	loff_t pos;
+
+	filp = filp_open(file_name, O_RDONLY, 0);
+	if (IS_ERR(filp)) {
+		pr_err("[LCD]%s open failed\n", file_name);
+		return -EINVAL;
+	}
+
+	file_size = filp->f_path.dentry->d_inode->i_size;
+	data = (char *)kzalloc(file_size, GFP_KERNEL);
+	if (!data) {
+		filp_close(filp, NULL);
+		return -ENOMEM;
+	}
+
+	buf = kzalloc(file_size/2, GFP_KERNEL);
+	if (!buf) {
+		kfree(data);
+		filp_close(filp, NULL);
+		return -ENOMEM;
+	}
+
+	pos = filp->f_pos;
+	ret = kernel_read(filp, data, file_size, &pos);
+	if (ret < 0) {
+		pr_err("[LCD]%s read failed, return %d\n", file_name, ret);
+		goto exit_free;
+	}
+
+	dlen = string_merge_into_buf(data, file_size, buf);
+	if (dlen <= 0)
+		goto exit_free;
+
+	ret = dsi_panel_get_cmd_pkt_count(buf, dlen, &packet_count);
+	if (!packet_count) {
+		pr_err("[LCD]%s: get pkt count failed!\n", __func__);
+		goto exit_free;
+	}
+
+	if (on_cmd_sets->cmds) {
+		kfree(on_cmd_sets->cmds);
+		on_cmd_sets->cmds = NULL;
+	}
+
+	ret = dsi_panel_alloc_cmd_packets(on_cmd_sets, packet_count);
+	if (ret) {
+		pr_err("[LCD]failed to allocate cmd packets, ret=%d\n", ret);
+		goto exit_free;
+	}
+
+	ret = dsi_panel_create_cmd_packets(buf, dlen, packet_count,
+						  on_cmd_sets->cmds);
+	if (ret) {
+		pr_err("[LCD]failed to create cmd packets, ret=%d\n", ret);
+		goto exit_free;
+	}
+
+	filp_close(filp, NULL);
+	pr_info("[LCD]%s: parse done!\n", __func__);
+	return 0;
+exit_free:
+	filp_close(filp, NULL);
+	kfree(buf);
+	kfree(data);
+	return -ENOMEM;
+}
+
+int panel_disp_param_send(struct dsi_display *display, int param_type)
+{
+	int rc = 0;
+	struct dsi_panel *panel = NULL;
+	struct drm_device *drm_dev = NULL;
+
+	if (!display || !display->panel || !display->drm_dev) {
+		pr_err("invalid display/panel/drm_dev\n");
+		return -EINVAL;
+	}
+
+	panel = display->panel;
+	drm_dev = display->drm_dev;
+
+	if (!panel->dispparam_enabled)
+		return rc;
+
+	rc = panel_disp_param_send_lock(panel, param_type);
+
+	return rc;
+}
+#endif
+
 int dsi_panel_switch(struct dsi_panel *panel)
 {
 	int rc = 0;
@@ -5070,18 +5915,9 @@ int dsi_panel_switch(struct dsi_panel *panel)
 		return -EINVAL;
 	}
 
-	if (panel->mi_cfg.panel_id == 0x4C334100420200 && panel->mi_cfg.in_aod) {
-		DSI_INFO("In AOD, skip set fps \n");
-		return rc;
-	}
-
 	mutex_lock(&panel->panel_lock);
 
-	if (panel->mi_cfg.gir_enabled) {
-		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_TIMING_SWITCH_GIR_ON);
-	} else {
-		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_TIMING_SWITCH);
-	}
+	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_TIMING_SWITCH);
 	if (rc)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_TIMING_SWITCH cmds, rc=%d\n",
 		       panel->name, rc);
@@ -5110,41 +5946,53 @@ int dsi_panel_post_switch(struct dsi_panel *panel)
 	return rc;
 }
 
-int dsi_panel_dc_switch(struct dsi_panel *panel)
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+static int tf8719_on_cmd_add_60ms_delay(struct dsi_panel *panel,
+			enum dsi_cmd_set_type type)
 {
-	int rc = 0;
+	static bool one_call;
+	bool need_delay = 0;
+	u32 version_major = 0;
+	struct dsi_cmd_desc *cmds = NULL;
 
-	if (!panel) {
-		DSI_ERR("Invalid params\n");
+	if (one_call == 1)
+		return 0;
+
+	if (!panel || !panel->cur_mode)
 		return -EINVAL;
+
+	if ((get_hw_version_platform() != HARDWARE_PLATFORM_BERYLLIUM)
+			|| strncmp(panel->name, "ebbg", 4)) {
+		one_call = 1;
+		return 0;
 	}
 
-	mutex_lock(&panel->panel_lock);
+	version_major = get_hw_version_major();
 
-	if (panel->mi_cfg.dc_enable) {
-		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_DC_ON);
-		if (rc)
-			DSI_ERR("[%s] failed to send DSI_CMD_SET_MI_DC_ON cmd, rc=%d\n",
-					panel->name, rc);
+	if (version_major < 2) {
+		need_delay = 1;
+	} else if (version_major == 2) {
+		if (get_hw_version_minor() < 1)
+			need_delay = 1;
 	} else {
-		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_DC_OFF);
-		if (rc)
-			DSI_ERR("[%s] failed to send DSI_CMD_SET_MI_DC_OFF cmd, rc=%d\n",
-				panel->name, rc);
+		need_delay = 0;
 	}
-	pr_debug("[%s] tx dc success, dc status %d",
-		panel->name, panel->mi_cfg.dc_enable);
 
-	mutex_unlock(&panel->panel_lock);
-	return rc;
+	if (need_delay) {
+		cmds = panel->cur_mode->priv_info->cmd_sets[type].cmds;
+		if (cmds && cmds[0].post_wait_ms == 0) {
+			cmds[0].post_wait_ms = 0x3C;
+		}
+	}
+
+	one_call = 1;
+	return 0;
 }
+#endif
 
 int dsi_panel_enable(struct dsi_panel *panel)
 {
 	int rc = 0;
-	struct dsi_panel_mi_cfg *mi_cfg;
-	struct dsi_display *display = NULL;
-	struct mipi_dsi_host *host = NULL;
 
 	if (!panel) {
 		DSI_ERR("Invalid params\n");
@@ -5153,58 +6001,30 @@ int dsi_panel_enable(struct dsi_panel *panel)
 
 	mutex_lock(&panel->panel_lock);
 
-	mi_cfg = &panel->mi_cfg;
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	tf8719_on_cmd_add_60ms_delay(panel, DSI_CMD_SET_ON);
+#endif
 
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_ON);
-	if (rc)
+	if (rc) {
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_ON cmds, rc=%d\n",
 		       panel->name, rc);
-	else
+	} else {
 		panel->panel_initialized = true;
-
-	if (mi_cfg->gamma_update_flag) {
-		if (mi_cfg->gamma_cfg.update_done_60hz &&
-			(60 == panel->cur_mode->timing.refresh_rate)) {
-			rc = dsi_panel_write_gamma_cmd_set(panel,
-					DSI_CMD_SET_MI_GAMMA_SWITCH_60HZ);
-			if (rc)
-				DSI_ERR("[%s] failed to send 60HZ GAMMA, rc=%d\n",
-						panel->name, rc);
-		}
-		if (mi_cfg->gamma_cfg.update_done_90hz &&
-			(90 == panel->cur_mode->timing.refresh_rate)) {
-			rc = dsi_panel_write_gamma_cmd_set(panel,
-					DSI_CMD_SET_MI_GAMMA_SWITCH_90HZ);
-			if (rc)
-				DSI_ERR("[%s] failed to send 90HZ GAMMA, rc=%d\n",
-						panel->name, rc);
-		}
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+		panel->fod_hbm_enabled = false;
+		panel->in_aod = false;
+#endif
 	}
-
-	if (mi_cfg->dc_type == 0 && mi_cfg->dc_enable) {
-		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_DC_ON);
-		if (rc)
-			DSI_ERR("[%s] failed to send DSI_CMD_SET_MI_DC_ON cmd, rc=%d\n",
-				panel->name, rc);
-	}
-
-	host = panel->host;
-	if (host && mi_cfg->fod_hbm_enabled) {
-		display = container_of(host, struct dsi_display, host);
-		sde_crtc_fod_ui_ready(display, 1, 0);
-	}
-
-	mi_cfg->hbm_enabled = false;
-	mi_cfg->fod_hbm_enabled = false;
-	mi_cfg->fod_hbm_layer_enabled = false;
-	mi_cfg->fod_backlight_flag = false;
-	mi_cfg->in_aod = false;
-	mi_cfg->dimming_state = STATE_NONE;
-	mi_cfg->doze_brightness_state = DOZE_TO_NORMAL;
-	mi_cfg->into_aod_pending = false;
-	mi_cfg->cabc_current_status = 0;
-
 	mutex_unlock(&panel->panel_lock);
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	DSI_INFO("[LCD] %s: DSI_CMD_SET_ON\n", __func__);
+	if (panel->onoff_mode_enabled) {
+		set_skip_panel_dead(false);
+		DSI_INFO("%s: set set_skip_panel_dead = false \n", __func__);
+	}
+#endif
+
 	return rc;
 }
 
@@ -5226,72 +6046,7 @@ int dsi_panel_post_enable(struct dsi_panel *panel)
 		goto error;
 	}
 error:
-	if (panel->host_config.phy_type == DSI_PHY_TYPE_CPHY || panel->mi_cfg.panel_id == 0x4C38314100420400) {
-		rc = dsi_panel_match_fps_pen_setting(panel, panel->cur_mode);
-		if (rc) {
-			DSI_ERR("[%s] failed to update TP fps code setting, rc=%d\n",
-				panel->name, rc);
-		}
-	}
-
 	mutex_unlock(&panel->panel_lock);
-
-	if (panel->mi_cfg.gamma_update_flag) {
-		if (!panel->mi_cfg.gamma_cfg.read_done) {
-			rc = dsi_panel_read_gamma_param(panel);
-			if (rc) {
-				DSI_ERR("[%s] failed to read gamma para, rc=%d\n",
-					panel->name, rc);
-			} else {
-				rc = dsi_panel_update_gamma_param(panel);
-				if (rc) {
-					DSI_ERR("[%s] failed to update gamma para, rc=%d\n",
-						panel->name, rc);
-				}
-			}
-		}
-
-		if (panel->mi_cfg.gamma_cfg.black_setting_flag) {
-			mutex_lock(&panel->panel_lock);
-			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_BLACK_SETTING);
-			if (rc) {
-				DSI_ERR("[%s] failed to send DSI_CMD_SET_MI_BLACK_SETTING cmds, rc=%d\n",
-					panel->name, rc);
-			}
-			mutex_unlock(&panel->panel_lock);
-		}
-	}
-
-	if (panel->mi_cfg.dc_update_flag && !panel->mi_cfg.dc_cfg.read_done) {
-		rc = dsi_panel_read_dc_param(panel);
-		if (rc) {
-			DSI_ERR("[%s] failed to read DC para, rc=%d\n",
-				panel->name, rc);
-		} else {
-			rc = dsi_panel_update_dc_param(panel);
-			if (rc) {
-				DSI_ERR("[%s] failed to update DC para, rc=%d\n",
-					panel->name, rc);
-			}
-		}
-	}
-
-	if (panel->mi_cfg.greenish_gamma_update_flag && !panel->mi_cfg.greenish_gamma_cfg.gamma_update_done) {
-		rc = dsi_panel_read_greenish_gamma_setting(panel);
-		if (rc) {
-			DSI_ERR("[%s] failed to read greenish gamma setting, rc=%d\n",
-				panel->name, rc);
-		}
-	}
-
-	if (panel->mi_cfg.greenish_gamma_update_flag && panel->mi_cfg.greenish_gamma_cfg.gamma_update_done) {
-		rc = dsi_panel_update_greenish_gamma_setting(panel);
-		if (rc) {
-			DSI_ERR("[%s] failed to update greenish gamma setting, rc=%d\n",
-				panel->name, rc);
-		}
-	}
-
 	return rc;
 }
 
@@ -5321,13 +6076,6 @@ error:
 int dsi_panel_disable(struct dsi_panel *panel)
 {
 	int rc = 0;
-	struct dsi_panel_mi_cfg *mi_cfg = NULL;
-	struct dsi_display *display = NULL;
-	struct mipi_dsi_host *host = NULL;
-	struct dsi_display_mode_priv_info *priv_info;
-	struct dsi_cmd_desc *cmds = NULL;
-	u32 count;
-	u8 *tx_buf = NULL;
 
 	if (!panel) {
 		DSI_ERR("invalid params\n");
@@ -5335,8 +6083,6 @@ int dsi_panel_disable(struct dsi_panel *panel)
 	}
 
 	mutex_lock(&panel->panel_lock);
-
-	mi_cfg = &panel->mi_cfg;
 
 	/* Avoid sending panel off commands when ESD recovery is underway */
 	if (!atomic_read(&panel->esd_recovery_pending)) {
@@ -5349,37 +6095,6 @@ int dsi_panel_disable(struct dsi_panel *panel)
 			panel->power_mode == SDE_MODE_DPMS_LP2))
 			dsi_pwr_panel_regulator_mode_set(&panel->power_info,
 				"ibb", REGULATOR_MODE_STANDBY);
-
-		priv_info = panel->cur_mode ? panel->cur_mode->priv_info : NULL;
-		if (mi_cfg->fod_hbm_enabled && priv_info) {
-			DSI_INFO("hbm fod off\n");
-			if (mi_cfg->hbm_51_ctrl_flag) {
-				cmds = priv_info->cmd_sets[DSI_CMD_SET_MI_HBM_FOD_OFF].cmds;
-				count = priv_info->cmd_sets[DSI_CMD_SET_MI_HBM_FOD_OFF].count;
-				if (cmds && count >= mi_cfg->fod_off_51_index) {
-					tx_buf = (u8 *)cmds[mi_cfg->fod_off_51_index].msg.tx_buf;
-					if (tx_buf && tx_buf[0] == 0x51) {
-						tx_buf[1] = 0x00;
-						tx_buf[2] = 0x00;
-					}
-					DSI_INFO("DSI_CMD_SET_MI_HBM_FOD_OFF 0x%02X = 0x%02X 0x%02X\n",
-							tx_buf[0], tx_buf[1], tx_buf[2]);
-				} else {
-					if (tx_buf)
-						DSI_ERR("tx_buf[0] = 0x%02X, check 0x51 index\n", tx_buf[0]);
-					else
-						DSI_ERR("tx_buf is NULL pointer\n");
-				}
-				rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_HBM_FOD_OFF);
-			} else {
-				rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_HBM_FOD_OFF);
-			}
-			if (rc) {
-				DSI_ERR("[%s] failed to send DSI_CMD_SET_MI_HBM_FOD_OFF cmds, rc=%d\n",
-					panel->name, rc);
-			}
-		}
-
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_OFF);
 		if (rc) {
 			/*
@@ -5392,37 +6107,23 @@ int dsi_panel_disable(struct dsi_panel *panel)
 					panel->name, rc);
 			rc = 0;
 		}
-	} else {
-		mi_cfg->unset_doze_brightness = mi_cfg->doze_brightness_state;
-		DSI_INFO("save doze brightness state [%d] when ESD recovery is underway\n",
-				mi_cfg->unset_doze_brightness);
 	}
 	panel->panel_initialized = false;
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	panel->skip_dimmingon = STATE_NONE;
+	panel->fod_hbm_enabled = false;
+	panel->in_aod = false;
+	panel->fod_hbm_off_time = ktime_get();
+#endif
 	panel->power_mode = SDE_MODE_DPMS_OFF;
 
-	host = panel->host;
-	if (host && mi_cfg->fod_hbm_enabled) {
-		display = container_of(host, struct dsi_display, host);
-		sde_crtc_fod_ui_ready(display, 1, 0);
-	}
-
-	mi_cfg->hbm_enabled = false;
-	mi_cfg->fod_hbm_enabled = false;
-	mi_cfg->fod_hbm_layer_enabled = false;
-	mi_cfg->fod_backlight_flag = false;
-	mi_cfg->in_aod = false;
-	mi_cfg->dimming_state = STATE_NONE;
-	mi_cfg->doze_brightness_state = DOZE_TO_NORMAL;
-	mi_cfg->into_aod_pending = false;
-	mi_cfg->layer_fod_unlock_success = false;
-	mi_cfg->sysfs_fod_unlock_success = false;
-	mi_cfg->gir_enabled = false;
-	mi_cfg->request_gir_status = false;
-	mi_cfg->local_hbm_cur_status = false;
-	mi_cfg->bl_enable = true;
-	if (mi_cfg->dc_type)
-		mi_cfg->dc_enable = false;
 	mutex_unlock(&panel->panel_lock);
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	DSI_INFO("[LCD] %s: DSI_CMD_SET_OFF\n", __func__);
+	if (panel->on_cmds_tuning)
+		parse_to_dcs_cmds(&(panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_ON]));
+#endif
+
 	return rc;
 }
 
@@ -5444,6 +6145,17 @@ int dsi_panel_unprepare(struct dsi_panel *panel)
 		goto error;
 	}
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	if (!panel->lp11_init) {
+		rc = dsi_panel_power_off(panel);
+		if (rc) {
+			pr_err("[%s] panel power_Off failed, rc=%d\n",
+			       panel->name, rc);
+			goto error;
+		}
+	}
+#endif
+
 error:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
@@ -5460,13 +6172,86 @@ int dsi_panel_post_unprepare(struct dsi_panel *panel)
 
 	mutex_lock(&panel->panel_lock);
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	if (panel->lp11_init) {
+		rc = dsi_panel_power_off(panel);
+		if (rc) {
+			pr_err("[%s] panel power_Off failed, rc=%d\n",
+			       panel->name, rc);
+			goto error;
+		}
+	}
+#else
 	rc = dsi_panel_power_off(panel);
 	if (rc) {
 		DSI_ERR("[%s] panel power_Off failed, rc=%d\n",
 		       panel->name, rc);
 		goto error;
 	}
+#endif
+
 error:
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
+
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+ssize_t dsi_panel_disp_count_get(struct dsi_display *display, char *buf)
+{
+	int ret = -1;
+	struct timespec64 now_boot;
+	u64 record_end = 0;
+	/* struct timespec rtctime; */
+	struct dsi_panel *panel = NULL;
+
+	if (!display || !display->panel || !display->drm_dev) {
+		pr_err("invalid display/panel/drm_dev\n");
+		return -EINVAL;
+	}
+
+	if (buf == NULL) {
+		pr_err("dsi_panel_disp_count_get buffer is NULL!\n");
+		return -EINVAL;
+	}
+
+	panel = display->panel;
+	get_monotonic_boottime64(&now_boot);
+	/* getnstimeofday(&rtctime); */
+
+	ret = scnprintf(buf, PAGE_SIZE,
+		"panel_active=%llu\n"
+		"panel_kickoff_count=%llu\n"
+		"kernel_boottime=%llu\n"
+		"kernel_rtctime=%llu\n"
+		"kernel_days=%llu\n"
+		"bl_duration=%llu\n"
+		"bl_level_integral=%llu\n"
+		"bl_highlevel_duration=%llu\n"
+		"bl_lowlevel_duration=%llu\n"
+		"hbm_duration=%llu\n"
+		"hbm_times=%llu\n"
+		"panel_dead=%llu\n"
+		"record_end=%llu\n",
+		panel->panel_active,
+		panel->kickoff_count,
+		panel->boottime + now_boot.tv_sec,
+		panel->bootRTCtime,
+		panel->bootdays,
+		panel->bl_duration,
+		panel->bl_level_integral,
+		panel->bl_highlevel_duration,
+		panel->bl_lowlevel_duration,
+		panel->hbm_duration,
+		panel->hbm_times,
+		panel->panel_dead,
+		record_end);
+
+	return ret;
+}
+
+void dsi_panel_doubleclick_enable(bool on)
+{
+	g_panel->tddi_doubleclick_flag = on;
+}
+EXPORT_SYMBOL(dsi_panel_doubleclick_enable);
+#endif

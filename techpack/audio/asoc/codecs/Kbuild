@@ -14,6 +14,11 @@ ifeq ($(KERNEL_BUILD), 1)
 endif
 
 ifeq ($(KERNEL_BUILD), 0)
+	ifeq ($(CONFIG_ARCH_SDM845), y)
+		include $(AUDIO_ROOT)/config/sdm845auto.conf
+		export
+		INCS    +=  -include $(AUDIO_ROOT)/config/sdm845autoconf.h
+	endif
 	ifeq ($(CONFIG_ARCH_SM8150), y)
 		ifdef CONFIG_SND_SOC_SA8155
 			include $(AUDIO_ROOT)/config/sa8155auto.conf
@@ -249,20 +254,11 @@ ifeq ($(KERNEL_BUILD), 1)
 	obj-y	+= wcd937x/
 	obj-y	+= wcd938x/
 	obj-y	+= bolero/
-ifeq (y, $(filter y, \
-	$(CONFIG_MACH_XIAOMI_DAGU) \
-	$(CONFIG_MACH_XIAOMI_ELISH) \
-	$(CONFIG_MACH_XIAOMI_ENUMA)))
-	obj-y	+= cs35l41_k81/
-else ifeq ($(CONFIG_MACH_XIAOMI_MUNCH), y)
-	obj-y	+= tfa9874/
-else
-	obj-y	+= cs35l41/
-	obj-y	+= tfa98xx/
-endif
 	obj-y	+= rouleur/
 	obj-y	+= wsa883x/
 	obj-y	+= sdm660_cdc/
+	obj-y	+= tas2557/
+	obj-y	+= tas2559/
 endif
 # Module information used by KBuild framework
 obj-$(CONFIG_WCD9XXX_CODEC_CORE) += wcd_core_dlkm.o

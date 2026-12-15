@@ -21,9 +21,7 @@
 #ifdef CONFIG_COMPAT
 #include <linux/compat.h>
 #endif
-#ifdef NQ_READ_INT
 #include <linux/jiffies.h>
-#endif
 #include <linux/regulator/consumer.h>
 
 struct nqx_platform_data {
@@ -34,7 +32,9 @@ struct nqx_platform_data {
 	unsigned int ese_gpio;
 	int vdd_levels[2];
 	int max_current;
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 	const char *clk_src_name;
+#endif
 	/* NFC_CLK pin voting state */
 	bool clk_pin_voting;
 };
@@ -46,6 +46,9 @@ static const struct of_device_id msm_match_table[] = {
 
 MODULE_DEVICE_TABLE(of, msm_match_table);
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+static struct wakeup_source *fieldon_wl;
+#endif
 struct nqx_dev {
 	wait_queue_head_t	read_wq;
 	wait_queue_head_t	cold_reset_read_wq;
@@ -81,9 +84,11 @@ struct nqx_dev {
 	unsigned int		dev_ref_count;
 	/* Initial CORE RESET notification */
 	unsigned int		core_reset_ntf;
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 	/* CLK control */
 	bool			clk_run;
 	struct	clk		*s_clk;
+#endif
 	/* read buffer*/
 	size_t kbuflen;
 	u8 *kbuf;
@@ -93,10 +98,12 @@ struct nqx_dev {
 
 static int nfcc_reboot(struct notifier_block *notifier, unsigned long val,
 			void *v);
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 /*clock enable function*/
 static int nqx_clock_select(struct nqx_dev *nqx_dev);
 /*clock disable function*/
 static int nqx_clock_deselect(struct nqx_dev *nqx_dev);
+#endif
 static int nqx_standby_write(struct nqx_dev *nqx_dev,
 				const unsigned char *buf, size_t len);
 
@@ -339,6 +346,13 @@ static ssize_t nfc_read(struct file *filp, char __user *buf,
 		 */
 		return 0;
 	}
+
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	if (((tmp[0] & 0xff) == 0x61) && ((tmp[1] & 0xff) == 0x07) && ((tmp[2] & 0xff) == 0x01)) {
+		__pm_wakeup_event(fieldon_wl, msecs_to_jiffies(3*1000));
+	}
+#endif
+
 #ifdef NFC_KERNEL_BU
 		dev_dbg(&nqx_dev->client->dev, "%s : NfcNciRx %x %x %x\n",
 			__func__, tmp[0], tmp[1], tmp[2]);
@@ -364,6 +378,7 @@ static ssize_t nfc_write(struct file *filp, const char __user *buf,
 	struct nqx_dev *nqx_dev = filp->private_data;
 	char *tmp = NULL;
 	int ret = 0;
+	int retry_cnt;
 
 	if (!nqx_dev) {
 		ret = -ENODEV;
@@ -384,10 +399,18 @@ static ssize_t nfc_write(struct file *filp, const char __user *buf,
 		goto out;
 	}
 
-	ret = i2c_master_send(nqx_dev->client, tmp, count);
-	if (ret != count) {
+	retry_cnt = 0;
+	while (retry_cnt < MAX_RETRY_COUNT &&
+			(ret = i2c_master_send(nqx_dev->client, tmp, count)) != count) {
 		dev_err(&nqx_dev->client->dev,
-		"%s: failed to write %d\n", __func__, ret);
+			"%s: failed to write %d\n", __func__, retry_cnt);
+		usleep_range(10000, 11000);
+		retry_cnt++;
+	}
+
+	if (retry_cnt >= MAX_RETRY_COUNT) {
+		dev_err(&nqx_dev->client->dev,
+			"%s: failed to write after %d retries\n", __func__, retry_cnt);
 		ret = -EIO;
 		goto out_free;
 	}
@@ -846,9 +869,11 @@ int nfc_ioctl_power_states(struct file *filp, unsigned long arg)
 			usleep_range(10000, 10100);
 		}
 		if (nqx_dev->pdata->clk_pin_voting) {
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 			r = nqx_clock_deselect(nqx_dev);
 			if (r < 0)
 				dev_err(&nqx_dev->client->dev, "unable to disable clock\n");
+#endif
 		}
 		nqx_dev->nfc_ven_enabled = false;
 	} else if (arg == NFC_POWER_ON) {
@@ -863,9 +888,11 @@ int nfc_ioctl_power_states(struct file *filp, unsigned long arg)
 		gpio_set_value(nqx_dev->en_gpio, 1);
 		usleep_range(10000, 10100);
 		if (nqx_dev->pdata->clk_pin_voting) {
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 			r = nqx_clock_select(nqx_dev);
 			if (r < 0)
 				dev_err(&nqx_dev->client->dev, "unable to enable clock\n");
+#endif
 		}
 		nqx_dev->nfc_ven_enabled = true;
 	} else if (arg == NFC_FW_DWL_VEN_TOGGLE) {
@@ -1052,6 +1079,7 @@ static const struct file_operations nfc_dev_fops = {
 #endif
 };
 
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 /*
  * function: get_nfcc_hw_info()
  *
@@ -1071,7 +1099,6 @@ static const struct file_operations nfc_dev_fops = {
  * Return:      error codes in case of any failure,
  *              number of bytes read otherwise
  */
-#if 0
 static int get_nfcc_hw_info(struct i2c_client *client,
 		struct nqx_dev *nqx_dev, char nci_reset_rsp_payload_len)
 {
@@ -1181,21 +1208,20 @@ err_nfcc_hw_info:
 
 	return ret;
 }
-#endif
 
+/** Xiaomi-SDM845
+ * Do not need check availability of NFCC.
+ * This function will block NFCC to enter FW download mode.
+ */
 /* Check for availability of NQ_ NFC controller hardware */
 static int nfcc_hw_check(struct i2c_client *client, struct nqx_dev *nqx_dev)
 {
 	int ret = 0;
 
 
-	int gpio_retry_count = 0;
-	int send_retry_count = 0;
-	unsigned char reset_ntf_len = 0;
 	unsigned int enable_gpio = nqx_dev->en_gpio;
 	char *nci_reset_cmd = NULL;
 	char *nci_reset_rsp = NULL;
-	char *nci_reset_ntf = NULL;
 
 	char *nci_get_version_cmd = NULL;
 	char *nci_get_version_rsp = NULL;
@@ -1211,13 +1237,6 @@ static int nfcc_hw_check(struct i2c_client *client, struct nqx_dev *nqx_dev)
 		ret = -ENOMEM;
 		goto done;
 	}
-
-	nci_reset_ntf = kzalloc(NCI_RESET_NTF_LEN + 1,  GFP_DMA | GFP_KERNEL);
-	if (!nci_reset_ntf) {
-		ret = -ENOMEM;
-		goto done;
-	}
-
 	nci_get_version_cmd = kzalloc(NCI_GET_VERSION_CMD_LEN + 1,
 					GFP_DMA | GFP_KERNEL);
 	if (!nci_get_version_cmd) {
@@ -1232,13 +1251,10 @@ static int nfcc_hw_check(struct i2c_client *client, struct nqx_dev *nqx_dev)
 		goto done;
 	}
 
-reset_enable_gpio:
 	/* making sure that the NFCC starts in a clean state. */
-#ifdef NQ_READ_INT
 	gpio_set_value(enable_gpio, 1);/* HPD : Enable*/
 	/* hardware dependent delay */
 	usleep_range(10000, 10100);
-#endif
 	gpio_set_value(enable_gpio, 0);/* ULPM: Disable */
 	/* hardware dependent delay */
 	usleep_range(10000, 10100);
@@ -1255,17 +1271,6 @@ reset_enable_gpio:
 	if (ret < 0) {
 		dev_err(&client->dev,
 		"%s: - i2c_master_send core reset Error\n", __func__);
-
-		if (send_retry_count < MAX_RETRY_COUNT) {
-			send_retry_count  += 1;
-			goto reset_enable_gpio;
-		} else {
-			nqx_dev->nqx_info.info.chip_type = NFCC_SN100_A;
-			nqx_dev->nqx_info.info.rom_version = 0;
-			nqx_dev->nqx_info.info.fw_minor = 0;
-			nqx_dev->nqx_info.info.fw_major = 0;
-			goto err_nfcc_reset_failed;
-		}
 
 		if (gpio_is_valid(nqx_dev->firm_gpio)) {
 			gpio_set_value(nqx_dev->firm_gpio, 1);
@@ -1316,58 +1321,35 @@ reset_enable_gpio:
 		goto err_nfcc_reset_failed;
 	}
 
-	/* hardware dependent delay */
-	msleep(60);
-
-#ifdef NQ_READ_INT
 	ret = is_data_available_for_read(nqx_dev);
 	if (ret <= 0) {
 		nqx_disable_irq(nqx_dev);
 		goto err_nfcc_hw_check;
 	}
-#endif
 
 
-	/* Read Response of RESET command */
-	ret = i2c_master_recv(client, nci_reset_rsp, NCI_RESET_RSP_LEN);
-	if (ret < 0) {
+	/* Read Header of RESET command */
+	ret = i2c_master_recv(client, nci_reset_rsp, NCI_HEADER_LEN);
+	if (ret != NCI_HEADER_LEN) {
 		dev_dbg(&client->dev,
 		"%s: - i2c_master_recv get RESET rsp header Error\n", __func__);
-		gpio_retry_count = gpio_retry_count + 1;
-		if (gpio_retry_count < MAX_RETRY_COUNT)
-			goto reset_enable_gpio;
+		goto err_nfcc_hw_check;
+	}
+	ret = i2c_master_recv(client, &nci_reset_rsp[NCI_PAYLOAD_START_INDEX],
+				nci_reset_rsp[NCI_PAYLOAD_LENGTH_INDEX]);
+	if (ret != nci_reset_rsp[NCI_PAYLOAD_LENGTH_INDEX]) {
+		dev_dbg(&client->dev,
+		"%s: - i2c_master_recv get RESET rsp data Error\n", __func__);
 		goto err_nfcc_hw_check;
 	}
 
-	/* hardware dependent delay */
-	msleep(30);
-
-#ifdef NQ_READ_INT
-	ret = is_data_available_for_read(nqx_dev);
-	if (ret <= 0) {
-		nqx_disable_irq(nqx_dev);
-		goto err_nfcc_hw_check;
-	}
-#endif
-
-	/* Read Notification of RESET command */
-	ret = i2c_master_recv(client, nci_reset_ntf, NCI_RESET_NTF_LEN);
+	/* Retrieve NFCC HW info */
+	ret = get_nfcc_hw_info(client, nqx_dev,
+			nci_reset_rsp[NCI_PAYLOAD_LENGTH_INDEX]);
 	if (ret < 0) {
 		dev_dbg(&client->dev,
 			"%s: - Error in getting NFCC HW info\n", __func__);
 		goto err_nfcc_hw_check;
-	}
-
-	reset_ntf_len = 2 + nci_reset_ntf[2]; /*payload + len*/
-	if (reset_ntf_len > PAYLOAD_HEADER_LENGTH) {
-		nqx_dev->nqx_info.info.chip_type =
-				nci_reset_ntf[reset_ntf_len - 3];
-		nqx_dev->nqx_info.info.rom_version =
-				nci_reset_ntf[reset_ntf_len - 2];
-		nqx_dev->nqx_info.info.fw_major =
-				nci_reset_ntf[reset_ntf_len - 1];
-		nqx_dev->nqx_info.info.fw_minor =
-				nci_reset_ntf[reset_ntf_len];
 	}
 
 
@@ -1419,7 +1401,6 @@ err_nfcc_hw_check:
 
 done:
 	kfree(nci_reset_rsp);
-	kfree(nci_reset_ntf);
 	kfree(nci_reset_cmd);
 	kfree(nci_get_version_cmd);
 	kfree(nci_get_version_rsp);
@@ -1472,6 +1453,7 @@ static int nqx_clock_deselect(struct nqx_dev *nqx_dev)
 	}
 	return r;
 }
+#endif
 
 static int nfc_parse_dt(struct device *dev, struct nqx_platform_data *pdata)
 {
@@ -1501,10 +1483,12 @@ static int nfc_parse_dt(struct device *dev, struct nqx_platform_data *pdata)
 		pdata->ese_gpio = -EINVAL;
 	}
 
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 	if (of_property_read_string(np, "qcom,clk-src", &pdata->clk_src_name))
 		pdata->clk_pin_voting = false;
 	else
 		pdata->clk_pin_voting = true;
+#endif
 
 	// optional property
 	r = of_property_read_u32_array(np, NFC_LDO_VOL_DT_NAME,
@@ -1734,6 +1718,10 @@ static int nqx_probe(struct i2c_client *client,
 	mutex_init(&nqx_dev->dev_ref_mutex);
 	spin_lock_init(&nqx_dev->irq_enabled_lock);
 
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	fieldon_wl = wakeup_source_register(nqx_dev->nqx_device, "nfc_locker");
+#endif
+
 	r = alloc_chrdev_region(&nqx_dev->devno, 0, DEV_COUNT, DEVICE_NAME);
 	if (r < 0) {
 		dev_err(&client->dev,
@@ -1779,6 +1767,7 @@ static int nqx_probe(struct i2c_client *client,
 		goto err_ldo_config_failed;
 	}
 
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 	/*
 	 * To be efficient we need to test whether nfcc hardware is physically
 	 * present before attempting further hardware initialisation.
@@ -1791,6 +1780,7 @@ static int nqx_probe(struct i2c_client *client,
 		/* We don't think there is hardware switch NFC OFF */
 		goto err_request_hw_check_failed;
 	}
+#endif
 
 	/* Register reboot notifier here */
 	r = register_reboot_notifier(&nfcc_notifier);
@@ -1806,12 +1796,14 @@ static int nqx_probe(struct i2c_client *client,
 	}
 
 #ifdef NFC_KERNEL_BU
+#if !defined(CONFIG_MACH_XIAOMI_SDM845)
 	r = nqx_clock_select(nqx_dev);
 	if (r < 0) {
 		dev_err(&client->dev,
 			"%s: nqx_clock_select failed\n", __func__);
 		goto err_clock_en_failed;
 	}
+#endif
 	gpio_set_value(platform_data->en_gpio, 1);
 #endif
 	device_init_wakeup(&client->dev, true);
@@ -1906,6 +1898,9 @@ static int nqx_remove(struct i2c_client *client)
 	/* optional gpio, not sure was configured in probe */
 	if (nqx_dev->ese_gpio > 0)
 		gpio_free(nqx_dev->ese_gpio);
+#if defined(CONFIG_MACH_XIAOMI_SDM845)
+	wakeup_source_destroy(fieldon_wl);
+#endif
 	gpio_free(nqx_dev->firm_gpio);
 	gpio_free(nqx_dev->irq_gpio);
 	gpio_free(nqx_dev->en_gpio);

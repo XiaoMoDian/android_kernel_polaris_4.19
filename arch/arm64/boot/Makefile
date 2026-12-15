@@ -68,6 +68,11 @@ $(obj)/Image.lzo: $(obj)/Image FORCE
 $(obj)/Image.gz-dtb: $(obj)/Image.gz $(DTB_OBJS) FORCE
 	$(call if_changed,cat)
 
+$(obj)/dtb: $(obj)/dts/xiaomi/polaris/polaris-mp-v2.1.dtb FORCE
+	$(call if_changed,cat)
+targets += dtb
+
+
 install:
 	$(CONFIG_SHELL) $(srctree)/$(src)/install.sh $(KERNELRELEASE) \
 	$(obj)/Image System.map "$(INSTALL_PATH)"

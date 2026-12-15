@@ -997,11 +997,18 @@ static int drm_vblank_get(struct drm_device *dev, unsigned int pipe)
 	/* Going from 0->1 means we have to enable interrupts again */
 	if (atomic_add_return(1, &vblank->refcount) == 1) {
 		ret = drm_vblank_enable(dev, pipe);
-	} else {
-		if (!vblank->enabled) {
-			atomic_dec(&vblank->refcount);
-			ret = -EINVAL;
-		}
+	} else if (!vblank->enabled && !vblank->inmodeset) {
+		/*
+		 * A CRTC that is between drm_crtc_vblank_off() and
+		 * drm_crtc_vblank_on() (inmodeset, holding the extra refcount)
+		 * cannot enable the vblank yet.  The 4.9 display HAL registers
+		 * its vsync in that window and gives up if the request fails,
+		 * so accept the reference here: drm_crtc_vblank_on() will drop
+		 * its inmodeset reference and enable the vblank because our
+		 * refcount is now non-zero.
+		 */
+		atomic_dec(&vblank->refcount);
+		ret = -EINVAL;
 	}
 	spin_unlock_irqrestore(&dev->vbl_lock, irqflags);
 

@@ -1035,10 +1035,42 @@ static int sde_cp_enable_crtc_blob_property(struct drm_crtc *crtc,
 		return -EINVAL;
 	}
 	if (blob->length != prop_node->prop_blob_sz) {
-		DRM_ERROR("invalid blob len %zd exp %d feature %d\n",
-		    blob->length, prop_node->prop_blob_sz, prop_node->feature);
+		struct drm_property_blob *conv = NULL;
+		void *tmp;
+		unsigned int common;
+
+		/*
+		 * The 4.9 display HAL still sends the old drm_msm_igc_lut
+		 * layout: flags + c0/c1/c2 + strength, with no c*_last
+		 * fields (3088 bytes incl. trailing padding).  The sdm845
+		 * DSPP never consumes c*_last, so accept the old blob and
+		 * pad it to the 4.19 layout (3096 bytes).
+		 */
+		if (prop_node->feature != SDE_CP_CRTC_DSPP_IGC ||
+		    blob->length + 8 != prop_node->prop_blob_sz) {
+			DRM_ERROR("invalid blob len %zd exp %d feature %d\n",
+			    blob->length, prop_node->prop_blob_sz,
+			    prop_node->feature);
+			drm_property_blob_put(blob);
+			return -EINVAL;
+		}
+
+		common = blob->length - sizeof(u32);
+		tmp = kzalloc(prop_node->prop_blob_sz, GFP_KERNEL);
+		if (!tmp) {
+			drm_property_blob_put(blob);
+			return -ENOMEM;
+		}
+		memcpy(tmp, blob->data, common);
+		conv = drm_property_create_blob(crtc->dev,
+				prop_node->prop_blob_sz, tmp);
+		kfree(tmp);
+		if (IS_ERR(conv)) {
+			drm_property_blob_put(blob);
+			return PTR_ERR(conv);
+		}
 		drm_property_blob_put(blob);
-		return -EINVAL;
+		blob = conv;
 	}
 	/* Release refernce to existing payload of the property */
 	if (prop_node->blob_ptr)

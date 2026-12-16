@@ -23,8 +23,47 @@ union ion_ioctl_arg {
 	struct ion_fd_data fd;
 	struct ion_old_allocation_data old_allocation;
 	struct ion_handle_data handle;
+	struct ion_flush_data flush;
+	struct ion_custom_data custom;
 #endif
 };
+
+#ifdef CONFIG_ION_LEGACY
+/*
+ * Legacy (4.9) QCOM gralloc and the Adreno GSL still issue the ION cache
+ * maintenance ioctls (ION_IOC_CLEAN_CACHES/INV_CACHES/CLEAN_INV_CACHES).
+ * The 4.19 ION dropped those ioctls and only provides the dma-buf
+ * begin/end_cpu_access hooks, so map the legacy requests onto those.
+ * In the legacy emulation the "handle" is the dma-buf fd.
+ */
+static int ion_ioctl_cache_op(struct ion_flush_data *flush, unsigned int cmd)
+{
+	struct dma_buf *dmabuf;
+	int fd, ret;
+
+	fd = flush->handle ? (int)flush->handle : flush->fd;
+	if (fd < 0)
+		return -EINVAL;
+
+	dmabuf = dma_buf_get(fd);
+	if (IS_ERR(dmabuf))
+		return PTR_ERR(dmabuf);
+
+	/* clean: CPU wrote, device reads; invalidate: device wrote, CPU reads */
+	if (cmd == ION_IOC_CLEAN_CACHES) {
+		ret = dma_buf_end_cpu_access(dmabuf, DMA_TO_DEVICE);
+	} else if (cmd == ION_IOC_INV_CACHES) {
+		ret = dma_buf_begin_cpu_access(dmabuf, DMA_FROM_DEVICE);
+	} else {
+		ret = dma_buf_begin_cpu_access(dmabuf, DMA_FROM_DEVICE);
+		if (!ret)
+			ret = dma_buf_end_cpu_access(dmabuf, DMA_TO_DEVICE);
+	}
+
+	dma_buf_put(dmabuf);
+	return ret;
+}
+#endif
 
 static int validate_ioctl_arg(unsigned int cmd, union ion_ioctl_arg *arg)
 {
@@ -162,6 +201,33 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case ION_IOC_IMPORT:
 		data.fd.handle = data.fd.fd;
 		break;
+	case ION_IOC_CLEAN_CACHES:
+	case ION_IOC_INV_CACHES:
+	case ION_IOC_CLEAN_INV_CACHES:
+		return ion_ioctl_cache_op(&data.flush, cmd);
+	case ION_IOC_CUSTOM:
+	{
+		/*
+		 * The 4.9 ION routed these through ION_IOC_CUSTOM (the qdgralloc
+		 * CleanBuffer path does ioctl(ION_IOC_CUSTOM) with
+		 * custom.cmd = ION_IOC_CLEAN_CACHES/INV_CACHES/CLEAN_INV_CACHES and
+		 * custom.arg = &struct ion_flush_data).
+		 */
+		struct ion_flush_data flush;
+
+		switch (data.custom.cmd) {
+		case ION_IOC_CLEAN_CACHES:
+		case ION_IOC_INV_CACHES:
+		case ION_IOC_CLEAN_INV_CACHES:
+			if (copy_from_user(&flush,
+					   (void __user *)data.custom.arg,
+					   sizeof(flush)))
+				return -EFAULT;
+			return ion_ioctl_cache_op(&flush, data.custom.cmd);
+		default:
+			return -ENOTTY;
+		}
+	}
 #endif
 	default:
 		return -ENOTTY;
